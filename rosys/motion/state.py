@@ -19,6 +19,26 @@ import numpy as np
 
 LEGS = ("LF", "RF", "LB", "RB")
 STALE_FACTOR = 3.0          # a sample older than 3 configured periods is stale
+ROTOR_FIELDS = ("fb.rotor_pos", "fb.rotor_vel", "rotor_valid", "fb.rotor_valid")
+
+
+def has_rotor_fields(columns):
+    """Select the explicit-validity format for the whole motor group, not per value."""
+    return any(column.rsplit(".", 1)[0] in ROTOR_FIELDS for column in columns)
+
+
+def rotor_valid_column(columns, motor):
+    """The archived firmware schema calls this rotor_valid (without fb.)."""
+    return next((key for field in ROTOR_FIELDS[2:] if (key := f"{field}.{motor}") in columns), None)
+
+
+def _rotor_value(row, motor, field, modern):
+    if modern:
+        valid = rotor_valid_column(row, motor)
+        if valid is None or row[valid] != 1:
+            return None
+    value = row.get(f"fb.{'rotor_' if modern else ''}{field}.{motor}")
+    return value if value is not None and np.isfinite(value) else None
 
 
 def staleness_limit(hz):
@@ -39,6 +59,9 @@ class _Row:
     def __getitem__(self, key):
         return float(self.values[key][self.i])
 
+    def __contains__(self, key):
+        return key in self.values
+
 
 class _Group:
     """Time-ordered samples of one group: columnar arrays (replay) or a bounded deque (live)."""
@@ -46,6 +69,7 @@ class _Group:
     def __init__(self, name, hz, t=None, values=None, capacity=None):
         self.name, self.hz, self.limit = name, hz, staleness_limit(hz)
         self.live = t is None
+        self.modern_rotor = name == "motor_shs" and has_rotor_fields(values or {})
         if self.live:
             self.t, self.rows = deque(maxlen=capacity), deque(maxlen=capacity)
         else:
@@ -59,6 +83,8 @@ class _Group:
             raise TypeError("回放数据只读")
         if self.t and t < self.t[-1]:
             raise ValueError(f"{self.name}: 时间倒退 {t} < {self.t[-1]}")
+        if self.name == "motor_shs" and not self.modern_rotor:
+            self.modern_rotor = has_rotor_fields(row)
         self.t.append(t)
         self.rows.append(row)
 
@@ -84,7 +110,8 @@ class StateSource:
         state = MotionState(t=t, legs={}, attitude=None, notes=[])
         legs, age = self.groups["legs"].at(t) if "legs" in self.groups else (None, None)
         imu, imu_age = self.groups["imu"].at(t) if "imu" in self.groups else (None, None)
-        motor, motor_age = self.groups["motor_shs"].at(t) if "motor_shs" in self.groups else (None, None)
+        motor_group = self.groups.get("motor_shs")
+        motor, motor_age = motor_group.at(t) if motor_group is not None else (None, None)
         legs_stale = legs is not None and age > self.groups["legs"].limit
         for leg in LEGS:
             entry = dict(q=None, q_status="missing", p=None, p_ref=None, f=None, tau=None, phase=None)
@@ -109,8 +136,12 @@ class StateSource:
                     entry["f"] = (legs.get(f"f.{leg}.x"), legs.get(f"f.{leg}.z"))
                     entry["tau"] = (legs.get(f"tau.{leg}.hip"), legs.get(f"tau.{leg}.knee"))
                     entry["phase"] = legs.get(f"trot_phase.{leg}")
-            if motor is not None and motor_age <= self.groups["motor_shs"].limit:
-                entry["rotor_pos"] = (motor.get(f"fb.pos.{leg}_hip"), motor.get(f"fb.pos.{leg}_knee"))
+            if motor is not None and motor_age <= motor_group.limit:
+                for field in ("pos", "vel"):
+                    entry[f"rotor_{field}"] = tuple(
+                        _rotor_value(motor, f"{leg}_{joint}", field, motor_group.modern_rotor)
+                        for joint in ("hip", "knee")
+                    )
             state["legs"][leg] = entry
         state["legs_age_us"] = age
         state["mode"] = None if legs is None or legs_stale else legs.get("mode")

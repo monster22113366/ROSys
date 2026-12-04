@@ -1,4 +1,8 @@
-"""O02 regression tests. Fixtures are linked from source with the real GNU Arm toolchain."""
+"""O02 regression tests. Fixtures are linked from source with the real GNU Arm toolchain.
+
+Regenerate the checked-in TypeScript and browser fixtures, only when intended:
+    ROSYS_REGENERATE_O02_GOLDEN=1 .venv/bin/python -m unittest tests.test_memory
+"""
 import copy
 import json
 import os
@@ -19,6 +23,7 @@ from rosys.memory import analyze, diff, diff_report, lookup, read_report, write_
 from rosys.memory.core import assemble
 from rosys.memory.intervals import clipped, merge, metrics, subtract
 from rosys.memory.query import comparison_index
+from rosys.memory.reconcile import reconcile
 from rosys.memory.regions import validate_chip
 from rosys.memory.report import render
 from .independent import compare_with_production
@@ -28,6 +33,8 @@ FIXTURES = Path(__file__).parent / "fixtures"
 REPO = Path(__file__).resolve().parents[1]
 CHIP = REPO / "rosys/assets/stm32h723vg.json"
 TEMPLATE = REPO / "rosys/assets/report.html"
+GOLDEN = REPO / "tests/golden"
+REGENERATE_GOLDEN = os.environ.get("ROSYS_REGENERATE_O02_GOLDEN") == "1"
 
 
 def run(cwd, *args):
@@ -213,6 +220,41 @@ class Reconcile(Fixture):
         binary["sections"].append(dup)
         with self.assertRaisesRegex(ValueError, "共用 MAP 行|歧义|不一致"):
             self.build(binary=binary)
+
+    def test_extra_same_name_map_output_is_rejected(self):
+        original = (self.root / "image.map").read_text()
+        data = next(row for row in self.link["outputs"] if row["name"] == ".data")
+        address = data["address"] + 0x80
+        output_line = self.link["output_file"]["line"]
+        lines = original.splitlines()
+        lines.insert(output_line - 1, f".data {address:#x} {data['size']:#x}")
+        extra_map = self.root / "extra-output.map"
+        extra_map.write_text("\n".join(lines) + "\n")
+        # Exercise the same adapter + reconciliation entry point as the CLI.
+        with self.assertRaisesRegex(ValueError, rf"MAP 独有 \.data .*VMA={address:#x}"):
+            analyze(self.config, map_path=extra_map)
+
+    def test_distinct_same_name_sections_remain_valid(self):
+        binary, link = copy.deepcopy(self.elf), copy.deepcopy(self.link)
+        sec = next(s for s in binary["sections"] if s["name"] == ".data")
+        row = next(r for r in link["outputs"] if r["name"] == ".data")
+        binary["sections"].append(dict(sec, id=len(binary["sections"]),
+                                       vma=sec["vma"] + 0x80, lma=sec["lma"] + 0x80))
+        link["outputs"].append(dict(row, address=row["address"] + 0x80,
+                                    lma=row["lma"] + 0x80, line=99999))
+        identity = reconcile(binary, link)
+        self.assertEqual(identity["status"], "layout-consistent")
+        self.assertEqual(identity["matched_sections"], sum(bool(s["alloc"] and s["size"])
+                                                            for s in binary["sections"]))
+
+    def test_nonallocated_output_and_zero_size_marker_still_allowed(self):
+        binary, link = copy.deepcopy(self.elf), copy.deepcopy(self.link)
+        # A compressed debug section can occupy fewer bytes in ELF than MAP.
+        binary["sections"].append(dict(name=".debug_info", alloc=False, vma=0, size=0x18))
+        link["outputs"] += [dict(name=".debug_info", address=0, size=0x30, lma=None, line=99998),
+                            dict(name=".map_only_zero_size", address=0x20000000, size=0,
+                                 lma=None, line=99999)]
+        self.assertEqual(reconcile(binary, link)["status"], "layout-consistent")
 
     def test_same_layout_different_build_is_not_proven(self):      # A07
         other = Path(self.temp.name) / "other"
@@ -425,11 +467,12 @@ class Queries(Fixture):
                         {s["lma"] for s in r["symbols"] if s.get("lma") is not None} | {0, 0x08000000})
         golden = [dict(address=a, space=sp, symbols=sorted(s["name"] for s in lookup(r, a, sp)["symbols"]))
                   for a in probes for sp in ("vma", "lma")]
-        out = REPO / "tests/golden"
-        out.mkdir(exist_ok=True)
-        (out / "lookup_report.json").write_text(json.dumps(r, ensure_ascii=False))
-        (out / "lookup_expected.json").write_text(json.dumps(golden, ensure_ascii=False))
         self.assertTrue(golden)
+        if REGENERATE_GOLDEN:
+            (GOLDEN / "lookup_report.json").write_text(json.dumps(r, ensure_ascii=False))
+            (GOLDEN / "lookup_expected.json").write_text(json.dumps(golden, ensure_ascii=False))
+        else:
+            self.assertEqual(golden, json.loads((GOLDEN / "lookup_expected.json").read_text()))
 
     def test_module_identity(self):                                # A16
         r = self.build()
@@ -471,11 +514,14 @@ class Queries(Fixture):
         old["model"] = "rosys.memory/1"
         with self.assertRaisesRegex(ValueError, "不兼容"):
             diff_report(old, a)
-        b["comparison"] = comparison_index(b)          # the TS side diffs embedded indexes
-        (REPO / "tests/golden/diff_before.json").write_text(json.dumps(a))
-        (REPO / "tests/golden/diff_after.json").write_text(json.dumps(b))
-        (REPO / "tests/golden/diff_expected.json").write_text(json.dumps(
-            [dict(kind=c["kind"], name=c["name"], changes=c["changes"], delta=c["delta"]) for c in changes]))
+        golden = [dict(kind=c["kind"], name=c["name"], changes=c["changes"], delta=c["delta"]) for c in changes]
+        if REGENERATE_GOLDEN:
+            b["comparison"] = comparison_index(b)          # the TS side diffs embedded indexes
+            (GOLDEN / "diff_before.json").write_text(json.dumps(a))
+            (GOLDEN / "diff_after.json").write_text(json.dumps(b))
+            (GOLDEN / "diff_expected.json").write_text(json.dumps(golden))
+        else:
+            self.assertEqual(golden, json.loads((GOLDEN / "diff_expected.json").read_text()))
 
 
 class Contract(Fixture):                                                 # A18
@@ -608,8 +654,9 @@ class InputsAndOutputs(Fixture):
         self.assertEqual(read_report(path / "memory.json")["model"], MODEL_VERSION)
         with self.assertRaises(FileExistsError):
             write_report(r, path)
-        shutil.copy(path / "report.html", REPO / "tests/golden/fixture_report.html")
-        shutil.copy(path / "memory.json", REPO / "tests/golden/fixture_memory.json")
+        if REGENERATE_GOLDEN:
+            shutil.copy(path / "report.html", GOLDEN / "fixture_report.html")
+            shutil.copy(path / "memory.json", GOLDEN / "fixture_memory.json")
 
 
 class Cli(Fixture):                                                       # A19

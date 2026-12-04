@@ -11,3 +11,9 @@ workbench_data/
 *.local.json
 # Local, regenerable evidence of test runs
 evidence/
+
+# Local dependencies and read-only historical snapshot links
+/.venv
+/.tools
+/node_modules
+/snapshots

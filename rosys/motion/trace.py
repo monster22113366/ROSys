@@ -14,7 +14,7 @@ from rosys import __version__
 from .capture import read_capture
 from .pose import PoseModel
 from .robot import load_robot
-from .state import LEGS, replay_source
+from .state import LEGS, has_rotor_fields, replay_source, rotor_valid_column
 
 MODEL = "rosys.motion/1"
 SIGNALS = {
@@ -22,8 +22,10 @@ SIGNALS = {
              ("tau", "commanded", "Nm"), ("trot_phase", "commanded", "cycle"), ("mode", "state", "enum"),
              ("zeroed", "state", "bool"), ("fault", "state", "enum")],
     "imu": [("roll", "measured", "rad"), ("pitch", "measured", "rad"), ("gyro", "measured", "rad/s"), ("ok", "state", "bool")],
-    "motor_shs": [("fb.pos", "measured", "turn"), ("fb.vel", "measured", "turn/s"), ("fb.torque", "measured", "Nm"),
-                  ("target", "commanded", "mode-dependent")],
+    "motor_shs": [("fb.pos", "measured", "turn"), ("fb.vel", "measured", "turn/s"),
+                  ("fb.rotor_pos", "measured", "turn"), ("fb.rotor_vel", "measured", "turn/s"),
+                  ("rotor_valid", "state", "bool"), ("fb.rotor_valid", "state", "bool"),
+                  ("fb.torque", "measured", "Nm"), ("target", "commanded", "mode-dependent")],
     "ctrl": [("exec_us", "measured", "us")],
 }
 
@@ -46,10 +48,17 @@ def _signals(capture):
         series = capture["groups"].get(group)
         if series is None:
             continue
+        modern = group == "motor_shs" and has_rotor_fields(series.values)
         for column, meta in series.meta.items():
             for field, kind, unit in specs:
                 if meta["field"] == field:
+                    if modern and field in ("fb.pos", "fb.vel"):
+                        continue
                     values = series.values[column]
+                    if group == "motor_shs" and field in ("fb.rotor_pos", "fb.rotor_vel"):
+                        motor = column.rsplit(".", 1)[-1]
+                        valid = rotor_valid_column(series.values, motor)
+                        values = [None] * len(values) if valid is None else np.where(series.values[valid] == 1, values, np.nan)
                     out.append(dict(group=group, name=column, kind=kind, unit=meta.get("unit") or unit,
                                     values=[_round(v) for v in values]))
     return out
@@ -124,6 +133,7 @@ def build_trace(capture_path, robot_path=None, max_frames=20000):
                    p_ref="足端目标 p_ref 是控制命令，不是实际位置；未零位时固件内容无意义，不显示。",
                    f="虚拟力 f 是 VMC 计算的期望足端对地力，不是测得接触力。",
                    tau="tau 是关节力矩命令，不是实测力矩。",
+                   rotor="转子角和速度与关节角独立。新版取 fb.rotor_pos / fb.rotor_vel，仅在 rotor_valid=1 时显示；只有旧档用 fb.pos / fb.vel。",
                    stale=f"样本超过该组配置周期 3 倍未更新即视为过期；不插值、不外推。"))
     return doc
 

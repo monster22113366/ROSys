@@ -43,13 +43,20 @@ def decode(data):
             errors["crc"] += 1
             pos += 1
             continue
-        if last_seq is not None and seq != (last_seq + 1) & 0xFFFFFFFF:
-            errors["packet_gaps"] += (seq - last_seq - 1) & 0xFFFFFFFF
+        step = (seq - last_seq) & 0xFFFFFFFF if last_seq is not None else 1
+        discontinuity = step != 1
+        if 1 < step < 0x80000000:
+            errors["packet_gaps"] += step - 1
+        elif discontinuity:  # replay, reorder, or stream restart; unknown missing count
+            errors["packet_sequence_disorders"] += 1
         last_seq = seq
         packets.append(dict(offset=pos, seq=seq, clock_hz=clock_hz, dropped=dropped, count=count))
         for i in range(count):
             cycles, zone, typ, arg = REC.unpack_from(data, pos + HEAD.size + i * REC.size)
-            records.append(dict(cycles=cycles, zone=zone, type=EV.get(typ, f"unknown{typ}"), arg=arg, packet=seq))
+            r = dict(cycles=cycles, zone=zone, type=EV.get(typ, f"unknown{typ}"), arg=arg, packet=seq)
+            if i == 0 and discontinuity:
+                r["discontinuity_before"] = True
+            records.append(r)
             if typ not in EV:
                 errors["unknown_record"] += 1
         pos = end

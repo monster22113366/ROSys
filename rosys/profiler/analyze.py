@@ -5,10 +5,9 @@ the counter decreases or a SYNC record announces it. Valid while consecutive rec
 < 2^32 cycles apart; SYNC from rosys_prof_tick keeps idle gaps decodable.
 
 Pairing uses one global LIFO stack (Cortex-M exception nesting is LIFO). After an
-OVERFLOW the host cannot know which BEGIN/END records were lost, so every open frame
-is closed as *incomplete* ("open-across-overflow") and the stack is cleared. A later
-END of such a zone with no partner is "end-of-frame-cut-by-overflow"; any other
-unpaired END is a real "unmatched-end". Nothing is fabricated.
+OVERFLOW or a packet discontinuity the host cannot know which BEGIN/END records
+were lost. Every open frame becomes incomplete and the stack is cleared. An END
+without a visible BEGIN does not contribute a duration. Nothing is fabricated.
 
 Durations
 - inclusive: end − begin (includes any preemption)
@@ -40,26 +39,47 @@ def unwrap(records):
     return out
 
 
+def discontinuity_before(previous, current):
+    if current.get("discontinuity_before"):
+        return True
+    # Direct callers can supply packet numbers without decoder boundary markers.
+    a, b = previous.get("packet"), current.get("packet")
+    return a is not None and b is not None and b not in (a, (a + 1) & 0xFFFFFFFF)
+
+
 def analyze(records, zone_names, clock_hz, source="measured", overhead_cycles=None, link_bytes_per_s=None):
     if not clock_hz:
         raise ValueError("clock_hz 无效（DWT 未就绪的数据不可换算时间）")
     recs = unwrap(records)
     stack, calls, marks, overflows, clocks = [], [], [], [], []
-    cut = defaultdict(int)          # zones whose frames were open when records were lost
-    cut = defaultdict(int)          # zones whose frames were open when records were lost
+    cut = defaultdict(list)         # loss reasons for open frames, most recent frame last
     problems = defaultdict(int)
     names = lambda z: zone_names[z] if z < len(zone_names) else f"zone{z}"
+
+    def clear_open_frames(loss_reason):
+        reason = f"open-across-{loss_reason}"
+        for f in stack:
+            calls.append(dict(zone=names(f["zone"]), ctx=f["ctx"], begin=f["begin"], end=None,
+                              complete=False, reason=reason))
+            cut[(f["zone"], f["ctx"])].append(loss_reason)
+        if stack and loss_reason == "packet-gap":
+            problems["open_across_packet_gap"] += len(stack)
+        stack.clear()
+
     i = 0
     while i < len(recs):
         r = recs[i]
         typ = r["type"]
+        if discontinuity_before(recs[i - 1] if i else {}, r):
+            problems["packet_discontinuity"] += 1
+            clear_open_frames("packet-gap")
         if typ == "begin":
             stack.append(dict(zone=r["zone"], ctx=r["arg"], begin=r["t"], children=0, preempted=0))
         elif typ == "end":
             if not stack or stack[-1]["zone"] != r["zone"]:
-                if cut[r["zone"]]:
-                    cut[r["zone"]] -= 1
-                    reason = "end-of-frame-cut-by-overflow"
+                cut_ends = cut.get((r["zone"], r["arg"]))
+                if cut_ends:
+                    reason = f"end-of-frame-cut-by-{cut_ends.pop()}"
                 else:
                     reason = "unmatched-end"
                 problems[reason.replace("-", "_")] += 1
@@ -85,14 +105,11 @@ def analyze(records, zone_names, clock_hz, source="measured", overhead_cycles=No
                                 break
         elif typ == "overflow":
             overflows.append(dict(t=r["t"], dropped=r["zone"]))
-            for f in stack:
-                calls.append(dict(zone=names(f["zone"]), ctx=f["ctx"], begin=f["begin"], end=None, complete=False,
-                                  reason="open-across-overflow"))
-                cut[f["zone"]] += 1
-            stack.clear()
+            clear_open_frames("overflow")
         elif typ == "mark":
             marks.append(dict(t=r["t"], zone=names(r["zone"]), ctx=r["arg"]))
-        elif typ == "clock" and i + 1 < len(recs) and recs[i + 1]["type"] == "clock_data":
+        elif (typ == "clock" and i + 1 < len(recs) and recs[i + 1]["type"] == "clock_data"
+              and not discontinuity_before(r, recs[i + 1])):
             d = recs[i + 1]
             clocks.append(dict(t=r["t"], external_us=d["cycles"] | (d["zone"] << 32) | (d["arg"] << 48)))
             i += 1

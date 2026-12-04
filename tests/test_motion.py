@@ -1,5 +1,6 @@
 """O03 tests: kinematics vs firmware C, capture adapter, state semantics, replay, physics demo."""
 import hashlib
+import csv
 import json
 import math
 import shutil
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from rosys.motion.capture import read_capture
+from rosys.motion.capture import read_capture, schema_fingerprint
 from rosys.motion.report import write_motion_report
 from rosys.motion.robot import load_robot
 from rosys.motion.simulate import assess, demo
@@ -122,6 +123,70 @@ class Motion(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "时间倒退"):
             live.push("legs", events[0][0] - 1, events[0][2])
 
+    def test_rotor_replay_prefers_valid_new_measurements(self):
+        """Mirror the real R5 RF-hip mismatch and check the exported curve, not just state."""
+        modern = self.root / "modern_rotor"
+        shutil.copytree(self.syn, modern)
+        schema_path = modern / "schema.json"
+        schema = json.loads(schema_path.read_text())
+        motor = next(g for g in schema["groups"] if g["name"] == "motor_shs")
+        pos = next(f for f in motor["fields"] if f["name"] == "fb.pos")
+        motor["fields"].extend([
+            {**pos, "name": "rotor_valid", "type": "u8", "unit": "bool"},
+            {**pos, "name": "fb.rotor_pos", "unit": "turn"},
+            {**pos, "name": "fb.rotor_vel", "unit": "turn/s"},
+        ])
+        schema["fingerprint"] = schema_fingerprint(schema)
+        schema_path.write_text(json.dumps(schema))
+        meta_path = modern / "metadata.json"
+        meta = json.loads(meta_path.read_text())
+        meta["schema_fingerprint"] = schema["fingerprint"]
+        meta_path.write_text(json.dumps(meta))
+        path = modern / "data/motor_shs.csv"
+        with path.open(newline="") as fh:
+            header, *rows = csv.reader(fh)
+        axes = schema["axes"]["motor"]
+        additions = [f"{field}.{axis}" for field in ("rotor_valid", "fb.rotor_pos", "fb.rotor_vel") for axis in axes]
+        with path.open("w", newline="") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(header + additions)
+            for row, (flag, angle, speed) in zip(rows, ((1, 0.3082818985, -0.125), (0, 9.0, 8.0), (1, "nan", "inf"))):
+                row[header.index("fb.pos.RF_hip")] = "0"
+                row[header.index("fb.vel.RF_hip")] = "0"
+                by_column = {"rotor_valid.RF_hip": flag, "fb.rotor_pos.RF_hip": angle, "fb.rotor_vel.RF_hip": speed}
+                writer.writerow(row + [by_column.get(key, 0) for key in additions])
+        cap = read_capture(modern)
+        source = replay_source(cap)
+        times = cap["groups"]["motor_shs"].t
+        self.assertAlmostEqual(source.sample(times[0])["legs"]["RF"]["rotor_pos"][0], 0.3082818985)
+        self.assertEqual(source.sample(times[0])["legs"]["RF"]["rotor_vel"], (-0.125, None))
+        for t in times[1:]:
+            self.assertEqual(source.sample(t)["legs"]["RF"]["rotor_pos"], (None, None))
+            self.assertEqual(source.sample(t)["legs"]["RF"]["rotor_vel"], (None, None))
+        self.assertNotIn("rotor_pos", source.sample(times[-1] + 1e6)["legs"]["RF"])
+        doc = build_trace(modern, max_frames=100)
+        curves = {s["name"]: s["values"] for s in doc["signals"]}
+        self.assertEqual(curves["fb.rotor_pos.RF_hip"], [0.308282, None, None])
+        self.assertEqual(curves["fb.rotor_vel.RF_hip"], [-0.125, None, None])
+        self.assertEqual(curves["rotor_valid.RF_hip"], [1.0, 0.0, 1.0])
+        self.assertNotIn("fb.pos.RF_hip", curves)
+        legacy = build_trace(self.syn, max_frames=100)
+        self.assertTrue(any(s["name"] == "fb.pos.RF_hip" for s in legacy["signals"]))
+        self.assertEqual(doc["frames"], legacy["frames"])  # no change to the measured leg pose
+
+    def test_rotor_live_missing_validity_is_not_legacy(self):
+        src = live_source({"motor_shs": 50})
+        legacy = {"fb.pos.RF_hip": 0.125, "fb.vel.RF_hip": 0.25}
+        src.push("motor_shs", 0, legacy)
+        self.assertEqual(src.sample(0)["legs"]["RF"]["rotor_pos"], (0.125, None))
+        src.push("motor_shs", 20000, legacy | {"fb.rotor_pos.RF_hip": 0.308})
+        self.assertEqual(src.sample(20000)["legs"]["RF"]["rotor_pos"], (None, None))
+        src.push("motor_shs", 40000, legacy | {"rotor_valid.RF_hip": 1, "fb.rotor_pos.RF_hip": 0.308})
+        self.assertEqual(src.sample(40000)["legs"]["RF"]["rotor_pos"], (0.308, None))
+        self.assertEqual(src.sample(40000)["legs"]["RF"]["rotor_vel"], (None, None))
+        src.push("motor_shs", 60000, legacy)
+        self.assertEqual(src.sample(60000)["legs"]["RF"]["rotor_pos"], (None, None))
+
     def test_long_running_live_memory_bounded(self):
         live = live_source({"legs": 50, "imu": 50, "motor_shs": 50}, capacity=2048)
         row = {f"q.{l}.{j}": 0.1 for l in ("LF", "RF", "LB", "RB") for j in ("hip", "knee")} | {"zeroed": 1.0, "ok": 1.0,
@@ -169,7 +234,6 @@ class Motion(unittest.TestCase):
         self.assertIn("合成数据", (out / "summary.md").read_text())
         with self.assertRaises(FileExistsError):
             write_motion_report(doc, out)
-        shutil.copytree(out, REPO / "tests/golden/motion_report", dirs_exist_ok=True)
 
     def test_physics_demo(self):
         a, b = demo(seconds=0.6), demo(seconds=0.6)

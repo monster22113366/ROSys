@@ -1,13 +1,15 @@
 """Check that ELF and MAP describe the same link before joining them (A07).
 
 Matching uses the ELF section index (stable ID) and exact (name, VMA, size);
-duplicate names are paired only when the pairing is unique. Agreement proves
+duplicate names are paired only when the pairing is unique. A nonempty MAP
+output row must be consumed by a specific ELF Section, not just a shared name.
+Agreement proves
 that the *layouts* are consistent. It does not prove both files come from the
 same build: two links with identical layout but different contents agree here.
 The report therefore states ``identity.proven = False`` unless a shared
 cryptographic identity exists (GNU ld MAP files carry none).
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 
@@ -16,7 +18,11 @@ def reconcile(elf, link, elf_path=None):
     outputs = defaultdict(list)
     for row in link["outputs"]:
         outputs[row["name"]].append(row)
-    names = {s["name"] for s in elf["sections"]}
+    # Nonallocated sections (e.g. debug info) do not enter memory accounting.
+    # Their layout VMA still identifies a MAP row, but size may have changed
+    # after MAP generation (e.g. compressed debug data).
+    nonallocated = Counter((s["name"], s["vma"]) for s in elf["sections"]
+                           if not s["alloc"] and s["size"])
     used = set()
     matched = 0
     for sec in elf["sections"]:
@@ -38,8 +44,14 @@ def reconcile(elf, link, elf_path=None):
             errors.append(f"{sec['name']} LMA")
         matched += 1
     for row in link["outputs"]:
-        if row["size"] and row["name"] not in names:
-            errors.append(f"MAP 独有 {row['name']}")
+        if not row["size"] or id(row) in used:
+            continue
+        key = (row["name"], row["address"])
+        if nonallocated[key]:
+            nonallocated[key] -= 1
+            continue
+        errors.append(f"MAP 独有 {row['name']} (MAP 行 {row['line']}, "
+                      f"VMA={row['address']:#x}, size={row['size']:#x})")
     globals_ = defaultdict(set)
     for sym in elf["symbols"]:
         if sym["binding"] != "STB_LOCAL" and sym["section_id"] != "SHN_UNDEF":
