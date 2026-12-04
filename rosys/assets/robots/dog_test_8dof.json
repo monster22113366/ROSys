@@ -1,0 +1,43 @@
+{
+  "model": "rosys.robot/1",
+  "name": "dog_test 8DOF coaxial five-bar quadruped (simplified, NOT CAD)",
+  "disclaimer": "Simplified kinematic model generated from firmware constants. Link shapes, masses and the second (constraint) chain are schematic. Not a CAD model; do not use for clearance or inertia studies.",
+  "sources": {
+    "app_legs.c": {"path": "snapshots/dog_test_20261203T071335Z/USER_FILE/App/app_legs.c", "sha256": "92ae86cb026d58c6c464be74d29da29824612f6efe5fd0736a07ca9aac1ba064"},
+    "leg_kin.c": {"path": "snapshots/dog_test_20261203T071335Z/USER_FILE/Componnet/leg/leg_kin.c", "sha256": "51f8202c0989a68ab0a589151a3fe2597571fbdcf163547a926ddbb4359bbc23"},
+    "app_imu.h": {"path": "snapshots/dog_test_20261203T071335Z/USER_FILE/App/app_imu.h", "sha256": "8af1b333f08d307a3de482d2d7c6b32eeefda4636206e5e15ed1daa28e9f5004"},
+    "dog_params.m": {"path": "snapshots/dog_matlabsim_params/dog_params.m", "sha256": "d76ed78ae7144a3a72964899f30377247b8668dcfcacaf2eee3710ef486204c1"}
+  },
+  "frames": {
+    "body": "+x forward, +y left, +z up (app_imu.h:3). MuJoCo world uses the same axes.",
+    "leg": "Origin at hip axis, +x forward, +z DOWN; joint angle measured from +z(down) toward +x (leg_kin.h). All four legs share this frame (app_legs.c x_sign=+1, mirrored mechanics folded into motor signs).",
+    "attitude": "ZYX Euler; roll about +x left-side-up positive; pitch about +y nose-down positive (app_imu.h:3). yaw is not measured."
+  },
+  "kinematics": {
+    "type": "symmetric_coaxial_five_bar",
+    "formula": "gamma=(qh+qk)/2, psi=(qk-qh)/2, l=l1*cos(psi)+sqrt(l2^2-l1^2*sin(psi)^2), x=l*sin(gamma), z=l*cos(gamma)  [leg_kin.c:19-30]",
+    "l1": {"value": 0.210, "unit": "m", "status": "measured", "ref": "app_legs.c:21; dog_params.m:10 (实测 210.0 mm)"},
+    "l2": {"value": 0.250, "unit": "m", "status": "measured", "ref": "app_legs.c:25; dog_params.m:11 (实测 250.0 mm)"},
+    "l_min": {"value": 0.136, "unit": "m", "status": "firmware-limit", "ref": "app_legs.c:29"},
+    "l_max": {"value": 0.436, "unit": "m", "status": "firmware-limit", "ref": "app_legs.c:33"},
+    "q_fold": {"value": [-0.96761, 2.17241], "unit": "rad", "status": "calibrated-previous-generation", "ref": "app_legs.c:47,51 (足端约 (0.077, 0.112) m)"},
+    "gear": {"value": 8.0, "unit": "rotor turns / joint turn", "status": "confirmed-by-mechanic", "ref": "app_legs.c:37; dog_params.m:58"}
+  },
+  "legs": [
+    {"name": "LF", "hip": [0.200, 0.142, 0.0], "hip_motor": "LF_hip", "knee_motor": "LF_knee", "sign": [1, 1]},
+    {"name": "RF", "hip": [0.200, -0.142, 0.0], "hip_motor": "RF_hip", "knee_motor": "RF_knee", "sign": [-1, -1]},
+    {"name": "LB", "hip": [-0.200, 0.142, 0.0], "hip_motor": "LB_hip", "knee_motor": "LB_knee", "sign": [1, 1]},
+    {"name": "RB", "hip": [-0.200, -0.142, 0.0], "hip_motor": "RB_hip", "knee_motor": "RB_knee", "sign": [-1, -1]}
+  ],
+  "legs_ref": "order LF,RF,LB,RB and motor signs: app_legs.c:115-118; hip x ±0.200 m (待实物确认, app_legs.c:73), hip y ±0.142 m (实测, app_legs.c:77)",
+  "joint_order": ["hip", "knee"],
+  "body": {"size": [0.477, 0.208, 0.10], "status": "envelope from body.step", "ref": "dog_params.m:15"},
+  "schematic_root_height": {"value": 0.30, "unit": "m", "status": "schematic", "note": "Root position is not measured; drawn at a fixed height."},
+  "dynamics": {
+    "status": "estimated",
+    "ref": "dog_params.m:18-63 (全部为【估算】，除非注明)",
+    "total_mass": 12.5, "thigh_mass": 0.30, "shank_mass": 0.20, "constraint_link_mass": 0.02,
+    "joint_damping": 0.05, "reflected_rotor_inertia": 0.01152, "foot_radius": 0.025,
+    "torque_ratio": {"value": 8.0, "status": "unverified (needs stall-torque test)", "ref": "app_legs.c:43"}
+  }
+}

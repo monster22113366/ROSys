@@ -1,0 +1,162 @@
+[
+  {
+    "name": "bloaty",
+    "url": "https://github.com/google/bloaty",
+    "tag": "v1.1",
+    "commit": "87082741b1cc0a97cd84bd17cd4ee41d70a42fc6",
+    "license": "Apache-2.0",
+    "files": ["src/range_map.h", "src/range_map.cc", "src/bloaty.cc", "src/elf.cc", "LICENSE"],
+    "status": "read",
+    "decision": "reuse principle: non-overlapping interval map, first-writer-wins, final [Unmapped] catch-all, per-domain conservation assert, diff by label-tree subtraction; must add LMA domain and MEMORY-region capacity for STM32"
+  },
+  {
+    "name": "esp-idf-size",
+    "url": "https://github.com/espressif/esp-idf-size",
+    "tag": "v2.3.2",
+    "commit": "b438ecbf2c9bce33ce79ced9f9125abc98d6914e",
+    "license": "Apache-2.0",
+    "files": ["esp_idf_size/mapfile.py", "esp_idf_size/memorymap.py", "esp_idf_size/chip_info/esp32s3.yaml", "LICENSE"],
+    "status": "read",
+    "decision": "reuse principle (map parser state machine, wrapped names, archive(member), *fill* attribution, contiguity self-check, alias/overlap region dedup, name-based diff); do not port ESP32 chip_info, eval(), naming conventions; fix *fill* 4-column and 'load address' lines"
+  },
+  {
+    "name": "pyelftools",
+    "url": "https://github.com/eliben/pyelftools",
+    "tag": "v0.33",
+    "commit": "52ce435186022bd6b32012a998931fe86c985ec8",
+    "license": "Unlicense (bundled elftools/construct: MIT)",
+    "files": ["elftools/elf/segments.py", "elftools/elf/sections.py", "elftools/elf/elffile.py", "LICENSE", "elftools/construct/LICENSE"],
+    "status": "read",
+    "decision": "keep dependency pyelftools==0.33; keep hand-written PT_LOAD->LMA mapping (section_in_segment returns bool only, VMA-based, ignores p_paddr); use section_in_segment as independent test oracle; ELF32/LE/EM_ARM/ET_EXEC check stays in ROSys"
+  },
+  {
+    "name": "binutils-ld",
+    "url": "https://sourceware.org/git/binutils-gdb.git",
+    "tag": "binutils-2_47",
+    "commit": "6ce87bbc521cf46eaee9a1f7ef61cee2cdfb3e32",
+    "license": "GPL-3.0-or-later",
+    "files": ["ld/ldlang.c", "ld/ldlang.h", "ld/ldmisc.c", "ld/NEWS", "COPYING3"],
+    "status": "read",
+    "decision": "reuse format knowledge only (GPL, no code copy); GitHub mirror bminor/binutils-gdb BLOCKED: 'fatal: could not read Username for https://github.com', sourceware used instead"
+  },
+  {
+    "name": "mujoco",
+    "url": "https://github.com/google-deepmind/mujoco",
+    "tag": "4.0.1",
+    "commit": "4ed093a9f06b170bd1564942fa37e1bb907d93e3",
+    "license": "Apache-2.0",
+    "files": ["doc/python.rst", "doc/XMLreference.rst", "doc/computation/index.rst", "doc/programming/simulation.rst", "LICENSE"],
+    "status": "read",
+    "decision": "optional backend extra: mujoco-core==4.0.1 (cp312 manylinux x86_64 wheel exists) or mujoco==3.17.0 single package; connect constraints are soft, mj_forward does not close loops"
+  },
+  {
+    "name": "meshcat",
+    "url": "https://github.com/meshcat-dev/meshcat",
+    "tag": "v0.1.0",
+    "commit": "add5031e52abd0c521b42e8ec9aa3958bff8f7a2",
+    "license": "MIT",
+    "files": ["src/index.js", "package.json", "LICENSE"],
+    "status": "read",
+    "decision": "reject dependency (three 0.122, needs server process); reuse path-tree + set_transform(4x4 column-major) command model with three@0.187.0 directly"
+  },
+  {
+    "name": "meshcat-python",
+    "url": "https://github.com/meshcat-dev/meshcat-python",
+    "tag": "v0.3.2",
+    "commit": "0ab600097a5103f97cbe877694b23c4a0ecb459d",
+    "license": "MIT",
+    "files": ["src/meshcat/commands.py", "src/meshcat/visualizer.py", "src/meshcat/servers/zmqserver.py", "LICENSE.txt"],
+    "status": "read",
+    "decision": "reject dependency (ZMQ + tornado subprocess); reuse command model only"
+  },
+  {
+    "name": "PlotJuggler",
+    "url": "https://github.com/facontidavide/PlotJuggler",
+    "tag": "4.2.0",
+    "commit": "bca28a7aadca75beed138bb3c2cc27184a65fea4",
+    "license": "MPL-2.0",
+    "files": ["pj_datastore/docs/ARCHITECTURE.md", "pj_plotting/docs/ARCHITECTURE.md", "pj_runtime/include/pj_runtime/PlaybackEngine.h", "LICENSE", "pj_datastore/LICENSE", "@3.15.0:plotjuggler_base/include/PlotJuggler/plotdatabase.h", "@3.15.0:plotjuggler_base/include/PlotJuggler/plotdata.h", "@3.15.0:plotjuggler_base/include/PlotJuggler/timeseries.h"],
+    "status": "read",
+    "decision": "reuse principle: immutable raw samples with integer timestamps, display-only per-pixel min/max (or LTTB) reduction, visible-window materialization, single authoritative tracker clock; no code copy (MPL-2.0)"
+  },
+  {
+    "name": "perfetto",
+    "url": "https://github.com/google/perfetto",
+    "tag": "v59.1",
+    "commit": "1e9c61e9844affd7dccd3d42d9ea9f3a3d10cf6d",
+    "license": "Apache-2.0",
+    "files": ["src/trace_processor/importers/json/json_trace_parser.cc", "src/trace_processor/importers/json/json_trace_tokenizer.cc", "src/trace_processor/importers/common/slice_tracker.cc", "src/trace_processor/storage/stats.h", "python/perfetto/trace_processor/api.py", "python/perfetto/trace_processor/shell.py", "python/perfetto/trace_processor/platform.py", "python/setup.py", "LICENSE"],
+    "status": "read",
+    "decision": "adopt Chrome JSON Trace Event as export format (X/C/i/M, ts in us); perfetto==0.59.1 as optional test-time validator with pre-provisioned trace_processor_shell (bin_path), assert error/data_loss stats are zero"
+  },
+  {
+    "name": "tracy",
+    "url": "https://github.com/wolfpld/tracy",
+    "tag": "v0.15.0",
+    "commit": "f2a4f2529e7e71844c9e434b877770a21ecf7587",
+    "license": "BSD-3-Clause",
+    "files": ["public/client/TracyProfiler.hpp", "public/client/TracyProfiler.cpp", "public/client/TracyScoped.hpp", "public/common/TracyQueue.hpp", "LICENSE"],
+    "status": "read",
+    "decision": "reuse principle (static srcloc id, delta timestamps with 16/32-bit downgrade, resolution/overhead calibration metadata); reject port (lock-free heap queue, threads, std::chrono, TCP)"
+  },
+  {
+    "name": "SEGGER-SystemView",
+    "url": "https://github.com/SEGGERMicro/SystemView",
+    "tag": "V4.12.0",
+    "commit": "92ca7a810c5765ba64911919acd511c61b6b083f",
+    "license": "BSD-1-Clause (target sources only; SystemView host application is proprietary)",
+    "files": ["SYSVIEW/SEGGER_SYSVIEW.c", "SYSVIEW/SEGGER_SYSVIEW.h", "LICENSE.md", "README.md"],
+    "status": "read",
+    "decision": "reuse principle only (ID ranges, 7-bit varint, trailing timestamp delta, advance reference only on successful write, overflow packet with drop count); no code copy"
+  },
+  {
+    "name": "theia",
+    "url": "https://github.com/eclipse-theia/theia",
+    "tag": "v1.77.1",
+    "commit": "b08c0aa7cb5929d764d990860789e15da23d07e6",
+    "license": "EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0",
+    "files": ["packages/process/src/node/process-manager.ts", "packages/process/src/node/terminal-process.ts", "packages/terminal/src/node/base-terminal-server.ts", "packages/terminal/src/node/shell-process.ts", "packages/core/src/browser/shell/shell-layout-restorer.ts", "LICENSE-EPL", "LICENSE-GPL-2.0-ONLY-CLASSPATH-EXCEPTION"],
+    "status": "read",
+    "decision": "reuse principles (backend-owned process table, kill-before-unregister, kill all on stop, versioned layout JSON with migrations and fallback); no code copy"
+  },
+  {
+    "name": "vscode",
+    "url": "https://github.com/microsoft/vscode",
+    "tag": "1.149.0",
+    "commit": "fd90a6deb021003d28f232fd2199a70348aa3d28",
+    "license": "MIT",
+    "files": ["src/vs/platform/terminal/node/terminalProcess.ts", "src/vs/platform/terminal/node/ptyService.ts", "LICENSE.txt"],
+    "status": "read",
+    "decision": "reuse principles (cwd validation, graceful shutdown 250ms flush / 5s force kill, detach grace timer then shutdown); do not port wholesale"
+  },
+  {
+    "name": "dockview",
+    "url": "https://github.com/mathuo/dockview",
+    "tag": "v8.9.1",
+    "commit": "17934b95b9595e4a448c12079d5beb5623316a26",
+    "license": "MIT (dockview-enterprise is proprietary, excluded)",
+    "files": ["LICENCE.md", "packages/dockview/package.json", "packages/dockview-core/src/dockview/dockviewComponent.ts", "packages/dockview-core/src/api/component.api.ts", "packages/dockview-react/src/dockview/dockview.tsx", "packages/dockview-react/LICENCE.md"],
+    "status": "read",
+    "decision": "adopt dockview-react@8.9.1 (MIT); persist {version, layout: api.toJSON()}, restore via api.fromJSON in try/catch with default-layout fallback; never use dockview-enterprise"
+  },
+  {
+    "name": "xterm.js",
+    "url": "https://github.com/xtermjs/xterm.js",
+    "tag": "6.0.0",
+    "commit": "f447274f430fd22513f6adbf9862d19524471c04",
+    "license": "MIT",
+    "files": ["addons/addon-attach/src/AttachAddon.ts", "addons/addon-attach/package.json", "package.json", "LICENSE"],
+    "status": "read",
+    "decision": "adopt @xterm/xterm@6.0.0 + @xterm/addon-fit@0.11.0; attach addon (0.12.0) is raw byte stream without resize/control messages, so use a small custom adapter or a separate control channel"
+  },
+  {
+    "name": "echarts",
+    "url": "https://github.com/apache/echarts",
+    "tag": "5.6.0",
+    "commit": "fe42bc1ea3a8d2ef7864cfe303de34f480149d09",
+    "license": "Apache-2.0",
+    "files": ["src/processor/dataSample.ts", "src/util/types.ts", "src/chart/line/LineSeries.ts", "src/chart/line/install.ts", "LICENSE"],
+    "status": "read",
+    "decision": "keep echarts 5.6.0; sampling:'lttb' confirmed for line series (cartesian2d only, count>10, rate=round(count/pixelWidth)>1)"
+  }
+]

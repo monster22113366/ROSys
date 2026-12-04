@@ -1,0 +1,19 @@
+{"name": "O02 static memory analysis",
+ "steps": [
+  {"id": "o02-unittest", "cmd": [".venv/bin/python", "-m", "unittest", "tests.test_memory", "-v"]},
+  {"id": "o02-ts-unit", "cmd": ["scripts/node-env", "node", "--test", "frontend/tests/memory.test.ts"], "needs": ["o02-unittest"]},
+  {"id": "o02-build-1", "cmd": ["scripts/node-env", "npm", "run", "build"], "fingerprint": ["package-lock.json"]},
+  {"id": "o02-build-hash-1", "cmd": ["sha256sum", "rosys/assets/report.html"], "needs": ["o02-build-1"]},
+  {"id": "o02-build-2", "cmd": ["scripts/node-env", "npm", "run", "build"], "needs": ["o02-build-1"]},
+  {"id": "o02-build-hash-2", "cmd": ["sha256sum", "rosys/assets/report.html"], "needs": ["o02-build-2"], "fingerprint": ["rosys/assets/report.html"]},
+  {"id": "o02-analyze-snapshot", "cmd": [".venv/bin/python", "-m", "rosys", "memory", "analyze", "--project", "configs/dog_test.snapshot.json", "--out", "evidence/S02/report_snapshot"],
+   "needs": ["o02-build-2"], "fingerprint": ["snapshots/dog_test_20261203T071335Z/build/dog_test.elf", "snapshots/dog_test_20261203T071335Z/build/dog_test.map"]},
+  {"id": "o02-summary", "cmd": [".venv/bin/python", "-m", "rosys", "memory", "summary", "evidence/S02/report_snapshot/memory.json"], "needs": ["o02-analyze-snapshot"]},
+  {"id": "o02-lookup-lma", "cmd": [".venv/bin/python", "-m", "rosys", "memory", "lookup", "evidence/S02/report_snapshot/memory.json", "0x08012dc8", "--space", "lma", "--json"], "needs": ["o02-analyze-snapshot"]},
+  {"id": "o02-diff-self", "cmd": [".venv/bin/python", "-m", "rosys", "memory", "diff", "evidence/S02/report_snapshot/memory.json", "evidence/S02/report_snapshot/memory.json"], "needs": ["o02-analyze-snapshot"]},
+  {"id": "o02-cli-bad-input", "cmd": [".venv/bin/python", "-m", "rosys", "memory", "summary", "configs/dog_test.snapshot.json", "--json"], "expect": 2},
+  {"id": "o02-verify-real", "cmd": [".venv/bin/python", "-m", "tests.verify_real", "configs/dog_test.snapshot.json", "--out", "evidence/S02/verify_real_snapshot.json"]},
+  {"id": "o02-chrome-snapshot", "cmd": ["scripts/node-env", "node", "tests/browser.mjs", "evidence/S02/report_snapshot/report.html"], "needs": ["o02-analyze-snapshot"], "timeout": 300},
+  {"id": "o02-fixture-copy", "cmd": ["sh", "-c", "rm -rf evidence/S02/report_fixture && mkdir -p evidence/S02/report_fixture && cp tests/golden/fixture_report.html evidence/S02/report_fixture/report.html && cp tests/golden/fixture_memory.json evidence/S02/report_fixture/memory.json"], "needs": ["o02-unittest"]},
+  {"id": "o02-chrome-fixture-evil", "cmd": ["scripts/node-env", "node", "tests/browser.mjs", "evidence/S02/report_fixture/report.html", "--expect-evil"], "needs": ["o02-fixture-copy", "o02-build-2"], "timeout": 300}
+ ]}

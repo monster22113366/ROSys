@@ -1,0 +1,4 @@
+ROSYS_PROF_ZONE(ctrl_tick)
+ROSYS_PROF_ZONE(legs)
+ROSYS_PROF_ZONE(kin)
+ROSYS_PROF_ZONE(can_isr)

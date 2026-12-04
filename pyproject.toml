@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rosys"
+version = "1.1.0"
+requires-python = ">=3.12"
+description = "Robot Observation System: static memory (O02), motion (O03), profiler (O04), workbench (O05)"
+# O02 needs only pyelftools; the other modules are optional extras so the offline report keeps a minimal footprint.
+dependencies = ["pyelftools==0.33"]
+
+[project.optional-dependencies]
+motion = ["mujoco==3.17.0", "numpy==2.5.5"]
+workbench = ["fastapi==0.165.0", "uvicorn==0.54.0", "httpx==0.28.1", "websockets==17.4", "mcp==2.3.0", "python-multipart==0.0.34"]
+test = ["perfetto==0.59.1"]
+
+[project.scripts]
+rosys = "rosys.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["rosys*"]
+
+[tool.setuptools.package-data]
+rosys = ["assets/*.json", "assets/*.html", "assets/contracts/*.json", "assets/robots/*.json", "workbench/static/*", "workbench/static/assets/*"]

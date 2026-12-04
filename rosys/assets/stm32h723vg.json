@@ -1,0 +1,18 @@
+{
+  "name": "STM32H723VGT6",
+  "regions": [
+    {"name":"FLASH","start":134217728,"capacity":1048576},
+    {"name":"DTCMRAM","start":536870912,"capacity":131072},
+    {"name":"AXI","start":603979776,"fixed":131072},
+    {"name":"RAM_D2","start":805306368,"capacity":32768},
+    {"name":"RAM_D3","start":939524096,"capacity":16384},
+    {"name":"ITCMRAM","start":0,"fixed":65536},
+    {"name":"Backup SRAM","start":947912704,"capacity":4096}
+  ],
+  "shared":{"pool":196608,"options":[
+    {"ITCMRAM":65536,"AXI":327680},
+    {"ITCMRAM":131072,"AXI":262144},
+    {"ITCMRAM":196608,"AXI":196608},
+    {"ITCMRAM":262144,"AXI":131072}
+  ]}
+}

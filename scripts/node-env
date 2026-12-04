@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export FNM_DIR="$PWD/.tools/fnm-data" npm_config_cache="$PWD/.tools/npm-cache"
+fnm_bin="$PWD/.tools/bin/fnm"
+version=$(cat .node-version)
+if [[ ! -x "$fnm_bin" ]]; then
+  mkdir -p .tools/bin
+  curl --fail --location https://github.com/Schniz/fnm/releases/download/v1.38.1/fnm-linux.zip -o .tools/fnm-linux.zip
+  unzip -o .tools/fnm-linux.zip fnm -d .tools/bin
+  chmod +x "$fnm_bin"
+fi
+[[ -d "$FNM_DIR/node-versions/v$version" ]] || "$fnm_bin" install "$version" >&2
+exec "$fnm_bin" exec --using="$version" -- "$@"

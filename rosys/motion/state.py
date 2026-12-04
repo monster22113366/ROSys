@@ -1,0 +1,142 @@
+"""Unified motion state for live and replay (O03 V1/V2).
+
+``sample(t_us)`` returns what is known at time t from the latest sample at or before t
+in every group (zero-order hold, no interpolation, no extrapolation). Each quantity
+carries a provenance class and age; nothing is filled with zero to look measured.
+
+Provenance classes
+- measured:  reported by sensors/encoders (IMU attitude, joint angles after zeroing)
+- derived:   computed by firmware from measured values (foot position p)
+- commanded: controller outputs (foot target p_ref, joint torque command tau)
+- virtual:   VMC virtual force f (not a measured contact force)
+- schematic: drawn for orientation only (root position, yaw)
+- unknown:   not available (not zeroed, missing, stale, outside kinematic domain)
+"""
+import bisect
+from collections import deque
+
+import numpy as np
+
+LEGS = ("LF", "RF", "LB", "RB")
+STALE_FACTOR = 3.0          # a sample older than 3 configured periods is stale
+
+
+def staleness_limit(hz):
+    return STALE_FACTOR * 1e6 / hz if hz else 1e6
+
+
+class _Row:
+    """Read-only view of one sample in columnar storage (no per-row dict copies)."""
+    __slots__ = ("values", "i")
+
+    def __init__(self, values, i):
+        self.values, self.i = values, i
+
+    def get(self, key, default=None):
+        col = self.values.get(key)
+        return default if col is None else float(col[self.i])
+
+    def __getitem__(self, key):
+        return float(self.values[key][self.i])
+
+
+class _Group:
+    """Time-ordered samples of one group: columnar arrays (replay) or a bounded deque (live)."""
+
+    def __init__(self, name, hz, t=None, values=None, capacity=None):
+        self.name, self.hz, self.limit = name, hz, staleness_limit(hz)
+        self.live = t is None
+        if self.live:
+            self.t, self.rows = deque(maxlen=capacity), deque(maxlen=capacity)
+        else:
+            keep = ~np.isnan(t)
+            order = np.argsort(t[keep], kind="stable")
+            self.t = t[keep][order]
+            self.values = {k: v[keep][order] for k, v in values.items()}
+
+    def push(self, t, row):
+        if not self.live:
+            raise TypeError("回放数据只读")
+        if self.t and t < self.t[-1]:
+            raise ValueError(f"{self.name}: 时间倒退 {t} < {self.t[-1]}")
+        self.t.append(t)
+        self.rows.append(row)
+
+    def at(self, t):
+        if self.live:
+            i = bisect.bisect_right(self.t, t) - 1
+            return (None, None) if i < 0 else (self.rows[i], t - self.t[i])
+        i = int(np.searchsorted(self.t, t, side="right")) - 1
+        return (None, None) if i < 0 else (_Row(self.values, i), t - float(self.t[i]))
+
+
+class MotionState(dict):
+    pass
+
+
+class StateSource:
+    """Shared by replay and live. ``enums`` maps names for display only."""
+
+    def __init__(self, groups):
+        self.groups = groups
+
+    def sample(self, t):
+        state = MotionState(t=t, legs={}, attitude=None, notes=[])
+        legs, age = self.groups["legs"].at(t) if "legs" in self.groups else (None, None)
+        imu, imu_age = self.groups["imu"].at(t) if "imu" in self.groups else (None, None)
+        motor, motor_age = self.groups["motor_shs"].at(t) if "motor_shs" in self.groups else (None, None)
+        legs_stale = legs is not None and age > self.groups["legs"].limit
+        for leg in LEGS:
+            entry = dict(q=None, q_status="missing", p=None, p_ref=None, f=None, tau=None, phase=None)
+            if legs is not None:
+                zeroed = legs.get("zeroed") == 1
+                q = (legs.get(f"q.{leg}.hip"), legs.get(f"q.{leg}.knee"))
+                finite = all(v is not None and np.isfinite(v) for v in q)
+                if legs_stale:
+                    entry["q_status"] = "stale"
+                elif not zeroed:
+                    entry["q_status"] = "unknown:not-zeroed"
+                elif not finite:
+                    entry["q_status"] = "unknown:non-finite"
+                else:
+                    entry.update(q=q, q_status="measured")
+                if not legs_stale and zeroed:
+                    entry["p"] = (legs.get(f"p.{leg}.x"), legs.get(f"p.{leg}.z"))
+                # Before zeroing app_legs.c copies the zero-initialised feedback into p_ref and outputs no
+                # force/torque, so these values carry no meaning and are withheld.
+                if not legs_stale and zeroed:
+                    entry["p_ref"] = (legs.get(f"p_ref.{leg}.x"), legs.get(f"p_ref.{leg}.z"))
+                    entry["f"] = (legs.get(f"f.{leg}.x"), legs.get(f"f.{leg}.z"))
+                    entry["tau"] = (legs.get(f"tau.{leg}.hip"), legs.get(f"tau.{leg}.knee"))
+                    entry["phase"] = legs.get(f"trot_phase.{leg}")
+            if motor is not None and motor_age <= self.groups["motor_shs"].limit:
+                entry["rotor_pos"] = (motor.get(f"fb.pos.{leg}_hip"), motor.get(f"fb.pos.{leg}_knee"))
+            state["legs"][leg] = entry
+        state["legs_age_us"] = age
+        state["mode"] = None if legs is None or legs_stale else legs.get("mode")
+        state["fault"] = None if legs is None or legs_stale else legs.get("fault")
+        if imu is None:
+            state["attitude_status"] = "missing"
+        elif imu_age > self.groups["imu"].limit:
+            state["attitude_status"] = "stale"
+        elif imu.get("ok") != 1:
+            state["attitude_status"] = "unknown:imu-not-ok"
+        else:
+            state["attitude_status"] = "measured"
+            state["attitude"] = (imu["roll"], imu["pitch"])
+        state["imu_age_us"] = imu_age
+        state["root"] = "schematic"          # position and yaw are never measured
+        return state
+
+
+def replay_source(capture):
+    groups = {name: _Group(name, s.hz, s.t, s.values) for name, s in capture["groups"].items()
+              if name in ("legs", "imu", "motor_shs")}
+    return StateSource(groups)
+
+
+def live_source(hz, capacity=4096):
+    """Live variant: push(group, t_us, row) as frames arrive; sample() is identical to replay."""
+    src = StateSource({name: _Group(name, hz.get(name), capacity=capacity) for name in ("legs", "imu", "motor_shs")})
+    src.push = lambda group, t, row: src.groups[group].push(t, row) if group in src.groups else None
+    return src

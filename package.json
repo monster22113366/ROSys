@@ -1,0 +1,37 @@
+{
+  "name": "rosys-workbench",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "node": "24.11.1"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test frontend/tests/*.test.ts"
+  },
+  "dependencies": {
+    "@tanstack/react-table": "8.21.3",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "dockview-react": "8.9.1",
+    "echarts": "5.6.0",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "@types/react": "19.1.10",
+    "@types/react-dom": "19.1.7",
+    "@types/three": "0.187.0",
+    "@vitejs/plugin-react": "5.0.4",
+    "typescript": "5.9.3",
+    "vite": "7.1.7"
+  },
+  "overrides": {
+    "dockview": "8.9.1",
+    "dockview-core": "8.9.1"
+  }
+}

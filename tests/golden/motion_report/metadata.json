@@ -1,0 +1,127 @@
+{
+  "model": "rosys.motion/1",
+  "tool": "1.1.0",
+  "generated_at": "2026-12-04T14:00:28.127523+00:00",
+  "capture": {
+    "name": "synthetic_trot_seed7",
+    "path": "/tmp/tmpk2rdxbb6/syn",
+    "synthetic": true,
+    "schema_fingerprint": "ffb9ea5de72404f66609789cf7d88122f2d7a5ecd92617260ef18eb02a261178",
+    "elf_sha256": null,
+    "note": "合成数据：由固件 gait_trot_foot/leg_ik 生成，不是实测；用于演示与测试。",
+    "enums": {
+      "dwt": {
+        "0": "UNINITIALIZED",
+        "1": "READY",
+        "2": "NO_CLOCK",
+        "3": "TRACE_DISABLED",
+        "4": "NO_CYCCNT",
+        "5": "ENABLE_FAILED",
+        "6": "STALLED"
+      },
+      "legs_mode": {
+        "0": "PASSIVE",
+        "1": "HOLD",
+        "2": "STAND",
+        "3": "TROT"
+      },
+      "legs_fault": {
+        "0": "NONE",
+        "1": "NOT_ZEROED",
+        "2": "MOTOR",
+        "3": "KIN",
+        "4": "BAD_CMD"
+      },
+      "leg_switch": {
+        "0": "PASSIVE",
+        "1": "STAND",
+        "2": "TROT"
+      },
+      "wheel_mode": {
+        "0": "OFF",
+        "1": "HOLD",
+        "2": "DRIVE"
+      },
+      "shs_mode": {
+        "0": "UNCONFIGURED",
+        "1": "TORQUE",
+        "2": "VEL",
+        "3": "POS"
+      },
+      "shs_phase": {
+        "0": "OFFLINE",
+        "1": "IDLE",
+        "2": "CONFIG",
+        "3": "WAIT_CL",
+        "4": "RUN",
+        "5": "SWITCH",
+        "6": "FAULT"
+      },
+      "shs_fault": {
+        "0": "NONE",
+        "1": "CL_TIMEOUT",
+        "2": "LOST_CL",
+        "3": "AXIS_ERROR",
+        "4": "SWITCH_TIMEOUT",
+        "5": "BAD_MODE",
+        "6": "KILLED"
+      },
+      "qzb_mode": {
+        "0": "INVALID",
+        "1": "TORQUE",
+        "2": "SPEED",
+        "3": "POSITION"
+      },
+      "qzb_phase": {
+        "0": "OFFLINE",
+        "1": "IDLE",
+        "2": "CONFIG",
+        "3": "ENABLING",
+        "4": "RUN",
+        "5": "FAULT"
+      },
+      "qzb_fault": {
+        "0": "NONE",
+        "1": "OFFLINE",
+        "2": "MOTOR",
+        "3": "BAD_MODE",
+        "4": "BAD_COMMAND",
+        "5": "PARAM_TIMEOUT",
+        "6": "MODE_MISMATCH",
+        "7": "ENABLE_TIMEOUT",
+        "8": "DISABLE_TIMEOUT",
+        "9": "LOST_ENABLE",
+        "10": "TX",
+        "11": "KILLED"
+      },
+      "qzb_protocol": {
+        "0": "UNKNOWN",
+        "2": "MIT",
+        "3": "VELOCITY"
+      },
+      "axis_state": {
+        "0": "UNDEFINED",
+        "1": "IDLE",
+        "2": "STARTUP",
+        "3": "FULL_CALIB",
+        "4": "MOTOR_CALIB",
+        "6": "INDEX_SEARCH",
+        "7": "OFFSET_CALIB",
+        "8": "CLOSED_LOOP",
+        "9": "LOCKIN",
+        "10": "DIR_FIND",
+        "11": "HOMING",
+        "12": "HALL_POLARITY",
+        "13": "HALL_PHASE",
+        "14": "ANTICOGGING"
+      }
+    }
+  },
+  "mjcf_sha256": "05b3e9793e523aeb1bf82d3ff74087ce6b69f2e035bdc9bc64e3bf5f717260b8",
+  "counts": {
+    "measured_q": 4284,
+    "unknown_q": 452,
+    "measured_attitude": 1143,
+    "unknown_attitude": 41
+  }
+}

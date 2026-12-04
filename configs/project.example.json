@@ -1,0 +1,9 @@
+{
+  "root": "../firmware",
+  "elf": "build/firmware.elf",
+  "map": "build/firmware.map",
+  "compile_commands": "build/compile_commands.json",
+  "chip": "../rosys/assets/stm32h723vg.json",
+  "confirmed_partition": null,
+  "reserved_sections": ["._user_heap_stack"]
+}

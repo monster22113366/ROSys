@@ -1,0 +1,417 @@
+{
+ "name": "ROSys S06 offline regression (O02-O05, no hardware)",
+ "steps": [
+  {
+   "id": "env-node",
+   "cmd": [
+    "scripts/node-env",
+    "node",
+    "--version"
+   ]
+  },
+  {
+   "id": "env-npm-ci",
+   "cmd": [
+    "scripts/node-env",
+    "npm",
+    "ci",
+    "--no-audit",
+    "--no-fund"
+   ],
+   "fingerprint": [
+    "package-lock.json"
+   ],
+   "timeout": 900
+  },
+  {
+   "id": "build-1",
+   "cmd": [
+    "scripts/node-env",
+    "npm",
+    "run",
+    "build"
+   ],
+   "needs": [
+    "env-npm-ci"
+   ]
+  },
+  {
+   "id": "build-hash-1",
+   "cmd": [
+    "sh",
+    "-c",
+    "sha256sum rosys/assets/*.html rosys/workbench/static/index.html"
+   ],
+   "needs": [
+    "build-1"
+   ]
+  },
+  {
+   "id": "build-2",
+   "cmd": [
+    "scripts/node-env",
+    "npm",
+    "run",
+    "build"
+   ],
+   "needs": [
+    "build-1"
+   ]
+  },
+  {
+   "id": "build-hash-2",
+   "cmd": [
+    "sh",
+    "-c",
+    "sha256sum rosys/assets/*.html rosys/workbench/static/index.html"
+   ],
+   "needs": [
+    "build-2"
+   ],
+   "fingerprint": [
+    "rosys/assets/report.html",
+    "rosys/assets/motion.html",
+    "rosys/assets/trace.html"
+   ]
+  },
+  {
+   "id": "build-reproducible",
+   "cmd": [
+    "sh",
+    "-c",
+    "diff evidence/S06/run/build-hash-1.log evidence/S06/run/build-hash-2.log | grep -E '^[<>] [0-9a-f]{64}' && exit 1 || exit 0"
+   ],
+   "needs": [
+    "build-hash-2"
+   ]
+  },
+  {
+   "id": "py-o02",
+   "cmd": [
+    ".venv/bin/python",
+    "-m",
+    "unittest",
+    "tests.test_memory",
+    "-v"
+   ],
+   "needs": [
+    "build-2"
+   ]
+  },
+  {
+   "id": "ts-unit",
+   "cmd": [
+    "scripts/node-env",
+    "npm",
+    "test"
+   ],
+   "needs": [
+    "py-o02"
+   ]
+  },
+  {
+   "id": "py-o03",
+   "cmd": [
+    ".venv/bin/python",
+    "-m",
+    "unittest",
+    "tests.test_motion",
+    "-v"
+   ],
+   "needs": [
+    "build-2"
+   ],
+   "timeout": 900
+  },
+  {
+   "id": "py-o04",
+   "cmd": [
+    ".venv/bin/python",
+    "-m",
+    "unittest",
+    "tests.test_profiler",
+    "-v"
+   ],
+   "needs": [
+    "build-2"
+   ]
+  },
+  {
+   "id": "py-o05",
+   "cmd": [
+    ".venv/bin/python",
+    "-m",
+    "unittest",
+    "tests.test_workbench",
+    "-v"
+   ],
+   "needs": [
+    "build-2"
+   ]
+  },
+  {
+   "id": "py-contracts",
+   "cmd": [
+    ".venv/bin/python",
+    "-m",
+    "unittest",
+    "tests.test_contracts",
+    "-v"
+   ],
+   "needs": [
+    "py-o04"
+   ]
+  },
+  {
+   "id": "o02-verify-real",
+   "cmd": [
+    ".venv/bin/python",
+    "-m",
+    "tests.verify_real",
+    "configs/dog_test.snapshot.json",
+    "--out",
+    "evidence/S06/verify_real.json"
+   ],
+   "fingerprint": [
+    "snapshots/dog_test_20261203T071335Z/build/dog_test.elf",
+    "snapshots/dog_test_20261203T071335Z/build/dog_test.map"
+   ]
+  },
+  {
+   "id": "o02-report",
+   "cmd": [
+    "sh",
+    "-c",
+    "rm -rf evidence/S06/o02 && .venv/bin/python -m rosys memory analyze --project configs/dog_test.snapshot.json --out evidence/S06/o02"
+   ],
+   "needs": [
+    "build-2"
+   ]
+  },
+  {
+   "id": "o02-chrome",
+   "cmd": [
+    "scripts/node-env",
+    "node",
+    "tests/browser.mjs",
+    "evidence/S06/o02/report.html"
+   ],
+   "needs": [
+    "o02-report"
+   ],
+   "timeout": 300
+  },
+  {
+   "id": "o02-chrome-evil",
+   "cmd": [
+    "sh",
+    "-c",
+    "rm -rf evidence/S06/o02fx && mkdir -p evidence/S06/o02fx && cp tests/golden/fixture_report.html evidence/S06/o02fx/report.html && cp tests/golden/fixture_memory.json evidence/S06/o02fx/memory.json && scripts/node-env node tests/browser.mjs evidence/S06/o02fx/report.html --expect-evil"
+   ],
+   "needs": [
+    "py-o02"
+   ],
+   "timeout": 300
+  },
+  {
+   "id": "o03-verify",
+   "cmd": [
+    ".venv/bin/python",
+    "-m",
+    "rosys",
+    "motion",
+    "verify",
+    "--out",
+    "evidence/S06/o03_verify.json"
+   ]
+  },
+  {
+   "id": "o03-synth",
+   "cmd": [
+    "sh",
+    "-c",
+    "rm -rf evidence/S06/o03_syn_capture && .venv/bin/python -m rosys motion synth evidence/S06/o03_syn_capture --schema snapshots/dog_test_20261203T071335Z/captures/20261202_162435_905452_static_swd3600/schema.json"
+   ]
+  },
+  {
+   "id": "o03-report-syn",
+   "cmd": [
+    "sh",
+    "-c",
+    "rm -rf evidence/S06/o03_syn && .venv/bin/python -m rosys motion report evidence/S06/o03_syn_capture --out evidence/S06/o03_syn"
+   ],
+   "needs": [
+    "o03-synth",
+    "build-2"
+   ]
+  },
+  {
+   "id": "o03-report-real",
+   "cmd": [
+    "sh",
+    "-c",
+    "rm -rf evidence/S06/o03_real && .venv/bin/python -m rosys motion report snapshots/dog_test_20261203T071335Z/captures/20261202_162435_905452_static_swd3600 --out evidence/S06/o03_real"
+   ],
+   "needs": [
+    "build-2"
+   ]
+  },
+  {
+   "id": "o03-chrome-syn",
+   "cmd": [
+    "scripts/node-env",
+    "node",
+    "tests/browser_motion.mjs",
+    "evidence/S06/o03_syn/report.html",
+    "--screenshot",
+    "evidence/S06/o03_syn.png"
+   ],
+   "needs": [
+    "o03-report-syn"
+   ],
+   "timeout": 300
+  },
+  {
+   "id": "o03-chrome-real",
+   "cmd": [
+    "scripts/node-env",
+    "node",
+    "tests/browser_motion.mjs",
+    "evidence/S06/o03_real/report.html",
+    "--screenshot",
+    "evidence/S06/o03_real.png"
+   ],
+   "needs": [
+    "o03-report-real"
+   ],
+   "timeout": 300
+  },
+  {
+   "id": "o03-simulate",
+   "cmd": [
+    "sh",
+    "-c",
+    "rm -rf evidence/S06/o03_sim && .venv/bin/python -m rosys motion simulate --out evidence/S06/o03_sim"
+   ]
+  },
+  {
+   "id": "o04-sdk-host",
+   "cmd": [
+    "sh",
+    "tests/prof/run.sh",
+    "evidence/S06/o04_sdk_build"
+   ]
+  },
+  {
+   "id": "o04-scenario",
+   "cmd": [
+    "sh",
+    "-c",
+    "cd evidence/S06 && ./o04_sdk_build/test_prof --scenario o04_stream.bin"
+   ],
+   "needs": [
+    "o04-sdk-host"
+   ]
+  },
+  {
+   "id": "o04-report",
+   "cmd": [
+    "sh",
+    "-c",
+    "rm -rf evidence/S06/o04 && .venv/bin/python -m rosys profile report evidence/S06/o04_stream.bin --zones tests/prof/rosys_prof_zones.def --source host-simulated --link-bytes-per-s 4000000 --out evidence/S06/o04"
+   ],
+   "needs": [
+    "o04-scenario",
+    "build-2"
+   ]
+  },
+  {
+   "id": "o04-perfetto",
+   "cmd": [
+    ".venv/bin/python",
+    "-m",
+    "tests.perfetto_check",
+    "evidence/S06/o04/trace.perfetto.json",
+    "evidence/S06/o04/profile.json"
+   ],
+   "needs": [
+    "o04-report"
+   ],
+   "fingerprint": [
+    ".tools/perfetto/trace_processor_shell"
+   ]
+  },
+  {
+   "id": "o04-chrome",
+   "cmd": [
+    "scripts/node-env",
+    "node",
+    "tests/browser_trace.mjs",
+    "evidence/S06/o04/report.html",
+    "--screenshot",
+    "evidence/S06/o04.png"
+   ],
+   "needs": [
+    "o04-report"
+   ],
+   "timeout": 300
+  },
+  {
+   "id": "o04-cross-arm",
+   "cmd": [
+    "sh",
+    "-c",
+    "cd build/isolated/dog_test_o04 && rm -rf out/reg0 out/reg1 && cmake -S . -B out/reg0 -G Ninja -DCMAKE_BUILD_TYPE=Debug -DROSYS_PROF_ENABLE=0 >/dev/null && cmake --build out/reg0 >/dev/null && cmake -S . -B out/reg1 -G Ninja -DCMAKE_BUILD_TYPE=Debug -DROSYS_PROF_ENABLE=1 >/dev/null && cmake --build out/reg1 >/dev/null && arm-none-eabi-size out/base/dog_test.elf out/reg0/dog_test.elf out/reg1/dog_test.elf"
+   ],
+   "timeout": 1200
+  },
+  {
+   "id": "o05-cli-check",
+   "cmd": [
+    ".venv/bin/python",
+    "-m",
+    "rosys",
+    "workbench",
+    "check",
+    "--project",
+    "configs/dog_test.workbench.json"
+   ]
+  },
+  {
+   "id": "o05-refuse-public-bind",
+   "cmd": [
+    ".venv/bin/python",
+    "-m",
+    "rosys",
+    "workbench",
+    "serve",
+    "--project",
+    "configs/dog_test.workbench.json",
+    "--host",
+    "0.0.0.0"
+   ],
+   "expect": 2
+  },
+  {
+   "id": "o05-e2e-chrome",
+   "cmd": [
+    "sh",
+    "tests/run_workbench_e2e.sh",
+    "--screenshot",
+    "evidence/S06/o05.png"
+   ],
+   "needs": [
+    "build-2"
+   ],
+   "timeout": 400
+  },
+  {
+   "id": "isolation-dog-test-untouched",
+   "cmd": [
+    "sh",
+    "-c",
+    "test ! -e /home/monster/Projects/ELECT/my_project/dog_monster/dog_test/memory_reports && test ! -e /home/monster/Projects/ELECT/my_project/dog_monster/dog_test/rosys_data && cd snapshots/dog_test_20261203T071335Z && sha256sum -c --quiet SHA256SUMS"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+.venv/
+.tools/
+.upstream/
+__pycache__/
+*.egg-info/
+build/
+dist/
+node_modules/
+reports/
+workbench_data/
+*.local.json
+# Local, regenerable evidence of test runs
+evidence/

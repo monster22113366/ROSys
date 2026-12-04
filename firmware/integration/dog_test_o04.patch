@@ -1,0 +1,168 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e14f3f1..c3a5f4a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -111,6 +111,14 @@ if(telemetry_enabled)
+          USER_FILE/Componnet/rtt/SEGGER_RTT.c USER_FILE/Componnet/rtt/SEGGER_RTT_ASM_ARMv7M.S)
+ endif()
+ target_sources(${CMAKE_PROJECT_NAME} PRIVATE ${USER_SOURCES})
++# ROSys O04 profiler (isolated integration). Default OFF: no code, no RAM.
++set(ROSYS_PROF_ENABLE 0 CACHE STRING "ROSys MCU profiler 0/1")
++set(ROSYS_PROF_DIR "${CMAKE_SOURCE_DIR}/../../../firmware/rosys_prof" CACHE PATH "ROSys profiler SDK")
++target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${ROSYS_PROF_DIR})
++target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE ROSYS_PROF_ENABLE=${ROSYS_PROF_ENABLE})
++if(ROSYS_PROF_ENABLE)
++    target_sources(${CMAKE_PROJECT_NAME} PRIVATE ${ROSYS_PROF_DIR}/rosys_prof.c USER_FILE/App/app_prof.c)
++endif()
+ 
+ # 仅对用户代码启用 -Og，保持可调试；CubeMX 生成代码与 HAL 仍按 CMAKE_BUILD_TYPE。
+ set_source_files_properties(${USER_SOURCES} PROPERTIES COMPILE_OPTIONS "-Og")
+diff --git a/Core/Src/main.c b/Core/Src/main.c
+index 49afee7..b9e1b57 100644
+--- a/Core/Src/main.c
++++ b/Core/Src/main.c
+@@ -32,6 +32,8 @@
+ #include "app_scheduler.h"
+ #include "app_config.h"
+ 
++#include "app_config.h"
++#include "app_prof.h"
+ /* USER CODE END Includes */
+ 
+ /* Private typedef -----------------------------------------------------------*/
+@@ -122,6 +124,7 @@ int main(void)
+ 
+     /* USER CODE BEGIN 3 */
+     task_run();
++    APP_PROF_POLL();
+   }
+   /* USER CODE END 3 */
+ }
+diff --git a/USER_FILE/App/app_ctrl.c b/USER_FILE/App/app_ctrl.c
+index 2461e01..cb9c1ff 100644
+--- a/USER_FILE/App/app_ctrl.c
++++ b/USER_FILE/App/app_ctrl.c
+@@ -11,6 +11,7 @@
+ #include "app_motorSHS.h"
+ #include "app_motorQZB.h"
+ #include "bsp_dwt.h"
++#include "rosys_prof.h"
+ #include "telemetry.h"
+ #include "bsp_tim.h"
+ #include <stdbool.h>
+@@ -29,6 +30,9 @@ static const ctrl_task_t tasks[] = {
+ };
+ _Static_assert(sizeof(tasks) / sizeof(tasks[0]) == APP_CTRL_TASK_NUM,
+                "tasks must match APP_CTRL_TASK_NUM");
++#if ROSYS_PROF_ENABLE
++_Static_assert(ROSYS_PROF_ZONE_COUNT == 1u + APP_CTRL_TASK_NUM, "rosys_prof_zones.def must list ctrl_tick plus every control task");
++#endif
+ static uint8_t s_div_count[sizeof(tasks) / sizeof(tasks[0])];
+ static volatile uint32_t app_ctrl_ms_cnt;
+ volatile ctrl_debug_t g_ctrl;
+@@ -47,6 +51,8 @@ void app_ctrl_init(void) {
+     memset((void *)&g_ctrl, 0, sizeof(g_ctrl));
+     memset(s_div_count, 0, sizeof(s_div_count));
+     s_ctrl_dwt_status = bsp_dwt_init();
++    /* O04: reuse the existing DWT check; the SDK never resets CYCCNT. */
++    ROSYS_PROF_INIT(s_ctrl_dwt_status == BSP_DWT_READY, bsp_dwt_clock_hz());
+     s_ctrl_period_cycles = (uint32_t)((uint64_t)bsp_dwt_clock_hz() * APP_CTRL_PERIOD_MS / 1000u);
+     /* 失败时把耗时/超时字段标为无效。控制拍号与时基照常推进。 */
+     if (s_ctrl_dwt_status != BSP_DWT_READY) {
+@@ -79,6 +85,7 @@ void app_ctrl_start(void) {
+ void app_ctrl_tick(void) {
+     const bool timed = s_ctrl_dwt_status == BSP_DWT_READY;
+     const uint32_t t0 = timed ? bsp_dwt_now() : 0u;
++    ROSYS_PROF_BEGIN(ctrl_tick);
+     telemetry_clock_tick();
+     if (s_completed) {
+         if (timed) {
+@@ -96,7 +103,13 @@ void app_ctrl_tick(void) {
+         if (s_div_count[i] >= tasks[i].div) {
+             s_div_count[i] = 0u;
+             const uint32_t task_t0 = timed ? bsp_dwt_now() : 0u;
++#if ROSYS_PROF_ENABLE
++            rosys_prof_begin((uint16_t)(ROSYS_PROF_ID_ctrl_tick + 1u + i));
++#endif
+             tasks[i].task();
++#if ROSYS_PROF_ENABLE
++            rosys_prof_end((uint16_t)(ROSYS_PROF_ID_ctrl_tick + 1u + i));
++#endif
+             if (timed) {
+                 const uint32_t cycles = bsp_dwt_elapsed_cycles(task_t0, bsp_dwt_now());
+                 const uint16_t us = saturate_u16(bsp_dwt_cycles_to_us(cycles));
+@@ -114,6 +127,8 @@ void app_ctrl_tick(void) {
+     g_ctrl.ms = app_ctrl_ms_cnt;
+     telemetry_sample_task(APP_TASK_CYCLE_END);
+     s_completed = true;
++    ROSYS_PROF_END(ctrl_tick);
++    ROSYS_PROF_TICK();
+     if (timed) s_previous_cycles = bsp_dwt_elapsed_cycles(t0, bsp_dwt_now());
+ }
+ 
+diff --git a/USER_FILE/App/app_prof.c b/USER_FILE/App/app_prof.c
+new file mode 100644
+index 0000000..29cccf8
+--- /dev/null
++++ b/USER_FILE/App/app_prof.c
+@@ -0,0 +1,23 @@
++/* ROSys O04 isolated integration: SWD mailbox transport (no RTT channel change, see ROSys docs). */
++#include "app_prof.h"
++#if ROSYS_PROF_ENABLE
++typedef struct {
++    volatile uint32_t ready;      /* 1 = packet valid; host clears to 0 after reading */
++    volatile uint32_t length;
++    volatile uint32_t sequence;
++    uint8_t data[1024];
++} rosys_prof_mailbox_t;
++volatile rosys_prof_mailbox_t rosys_prof_mailbox;
++
++void app_prof_poll(void) {
++    if (rosys_prof_mailbox.ready)
++        return;                    /* backpressure: records stay in the SDK ring; overflow is counted there */
++    uint32_t n = rosys_prof_packet((uint8_t *)rosys_prof_mailbox.data, sizeof rosys_prof_mailbox.data);
++    if (n) {
++        rosys_prof_mailbox.length = n;
++        rosys_prof_mailbox.sequence++;
++        __asm volatile("dmb" ::: "memory");
++        rosys_prof_mailbox.ready = 1u;
++    }
++}
++#endif
+diff --git a/USER_FILE/App/app_prof.h b/USER_FILE/App/app_prof.h
+new file mode 100644
+index 0000000..fe65f34
+--- /dev/null
++++ b/USER_FILE/App/app_prof.h
+@@ -0,0 +1,12 @@
++#ifndef APP_PROF_H
++#define APP_PROF_H
++#include "app_config.h"
++#include "rosys_prof.h"
++#if ROSYS_PROF_ENABLE
++/* Main loop only: move at most one packet into the SWD-readable mailbox when the host has consumed the previous one. */
++void app_prof_poll(void);
++#define APP_PROF_POLL() app_prof_poll()
++#else
++#define APP_PROF_POLL() ((void)0)
++#endif
++#endif
+diff --git a/USER_FILE/App/rosys_prof_zones.def b/USER_FILE/App/rosys_prof_zones.def
+new file mode 100644
+index 0000000..c5661a6
+--- /dev/null
++++ b/USER_FILE/App/rosys_prof_zones.def
+@@ -0,0 +1,13 @@
++/* ROSys O04 zones. Pure X-macro list: no #include, no declarations (it is expanded inside an enum).
++ * task_* entries must follow app_ctrl_tasks.def order; app_ctrl.c checks the count at compile time. */
++ROSYS_PROF_ZONE(ctrl_tick)
++ROSYS_PROF_ZONE(task_IMU)
++ROSYS_PROF_ZONE(task_RC)
++ROSYS_PROF_ZONE(task_LEGS)
++#if APP_WHEEL_ENABLE
++ROSYS_PROF_ZONE(task_CHASSIS)
++#endif
++ROSYS_PROF_ZONE(task_MOTOR_SHS)
++#if APP_WHEEL_ENABLE
++ROSYS_PROF_ZONE(task_MOTOR_QZB)
++#endif

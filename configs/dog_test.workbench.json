@@ -1,0 +1,20 @@
+{
+  "model": "rosys.project/1",
+  "comment": "Workbench profile for the frozen dog_test snapshot. All paths relative; hardware disabled (mock backend).",
+  "name": "dog_test (snapshot)",
+  "root": "../snapshots/dog_test_20261203T071335Z",
+  "chip": "../rosys/assets/stm32h723vg.json",
+  "build": {"command": ["cmake", "--build", "build"], "cwd": ".", "timeout_s": 600},
+  "firmware": {"elf": "build/dog_test.elf", "map": "build/dog_test.map", "ld": "STM32H723XG_FLASH.ld",
+               "compile_commands": "build/compile_commands.json"},
+  "telemetry": {"tools": "tools/telemetry",
+                "schema": "captures/20261202_162435_905452_static_swd3600/schema.json",
+                "transport": "mock", "host": "127.0.0.1", "port": 9090,
+                "openocd": {"config": "openocd_rtt.cfg", "binary": "openocd"}},
+  "outputs": {"captures": "../../workbench_data/captures", "memory_reports": "../../workbench_data/memory_reports",
+              "analysis": "../../workbench_data/analysis"},
+  "motion": {"robot": "../rosys/assets/robots/dog_test_8dof.json"},
+  "profiler": {"zones": "../../tests/prof/rosys_prof_zones.def"},
+  "hardware": {"enabled": false, "backend": "mock"},
+  "memory": {"confirmed_partition": null, "reserved_sections": ["._user_heap_stack"]}
+}

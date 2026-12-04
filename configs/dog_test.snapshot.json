@@ -1,0 +1,11 @@
+{
+  "comment": "Frozen read-only snapshot of dog_test taken 2026-12-03 (see snapshots/.../SHA256SUMS). Used for isolated O02 acceptance while O01 work continues in the live tree.",
+  "root": "../snapshots/dog_test_20261203T071335Z",
+  "elf": "build/dog_test.elf",
+  "map": "build/dog_test.map",
+  "ld": "STM32H723XG_FLASH.ld",
+  "compile_commands": "build/compile_commands.json",
+  "chip": "../rosys/assets/stm32h723vg.json",
+  "confirmed_partition": null,
+  "reserved_sections": ["._user_heap_stack"]
+}

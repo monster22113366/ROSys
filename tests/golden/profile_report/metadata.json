@@ -1,0 +1,8 @@
+{
+  "model": "rosys.profile/1",
+  "tool": "1.1.0",
+  "generated_at": "2026-12-04T14:00:29.272747+00:00",
+  "source": "host-simulated",
+  "input_sha256": "e78aecb89ddcfea041f39dda160648c5ab4fc554e01fc35710cef24bc7c38bdd",
+  "clock_hz": 100000000
+}
