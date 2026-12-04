@@ -9,15 +9,16 @@ Actions are mutually exclusive per resource:
 Stopping a capture stops data acquisition only. It does NOT stop the robot's
 control loop and is NOT a safety stop; the API says so in every response.
 
-Hardware actions need ALL of: backend supports it, profile.hardware.enabled, the server
-started with allow_hardware=True, and an explicit per-request confirmation token. In this
-delivery only MockBackend is wired; RealBackend refuses every action.
+Real actions require the opted-in backend, profile.hardware.enabled, server allow_hardware,
+and an explicit per-request confirmation token. Mock remains the default.
 """
 import secrets
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+
+from .hardware import RealBackend
 
 ACTIONS = {"build": "build", "flash": "target", "reset": "target", "capture_start": "capture", "capture_stop": "capture"}
 HARDWARE = {"flash", "reset", "capture_start"}
@@ -48,6 +49,8 @@ class Operation:
 
     def emit(self, line):
         self.log.append(dict(t=time.time(), line=str(line)))
+        if len(self.log) > 220:
+            del self.log[:len(self.log) - 200]
 
     def checkpoint(self):
         if self.cancel_event.is_set():
@@ -90,22 +93,18 @@ class MockBackend:
         return dict(note="[mock] 未执行真实构建命令", command=profile.data["build"]["command"])
 
 
-class RealBackend:
-    """Placeholder for OpenOCD/cmake. Refuses everything until the hardware acceptance phase."""
-    name = "openocd"
-
-    def run(self, op, profile, pipeline):
-        raise PermissionError("真实硬件后端在本交付中被禁用（等待 O01 完成后的授权验收）")
-
-
 class Controller:
     def __init__(self, profile, pipeline, backend=None, allow_hardware=False, timeouts=None, on_change=None):
         self.profile, self.pipeline = profile, pipeline
-        self.backend = backend or MockBackend()
+        self.backend = backend if backend is not None else (
+            RealBackend() if profile.data["hardware"]["backend"] == "openocd" else MockBackend())
         self.allow_hardware = allow_hardware
-        self.timeouts = dict(build=profile.data["build"]["timeout_s"], flash=60, reset=10, capture_start=15,
-                             capture_stop=10) | (timeouts or {})
+        heartbeat = profile.data["telemetry"]["openocd"]["heartbeat_timeout_s"]
+        self.timeouts = dict(build=profile.data["build"]["timeout_s"], flash=60, reset=10,
+                             capture_start=max(15, 2 * heartbeat + 3), capture_stop=10) | (timeouts or {})
         self.ops = {}
+        self.workers = {}
+        self.closing = False
         self.busy = {}                     # resource -> op id
         self.lock = threading.Lock()
         self.confirmations = {}            # token -> (action, expires)
@@ -116,17 +115,34 @@ class Controller:
         if action not in ACTIONS:
             raise ValueError(f"未知动作 {action}")
         token = secrets.token_urlsafe(16)
-        self.confirmations[token] = (action, time.time() + ttl)
+        now = time.time()
+        real = self.backend.name != "mock"
+        warnings = {"flash": "真实烧录会改写 Flash；先确认受控台架和调试器已释放。",
+                    "reset": "真实复位会运行板上当前已有固件，不验证其版本；先确认受控台架和调试器已释放。",
+                    "capture_start": "真实 RTT 会占用调试器；请先确认调试器已释放。",
+                    "build": "会执行项目配置中的本机构建命令。"}
+        with self.lock:
+            if self.closing:
+                raise RuntimeError("工作台正在关闭")
+            self.confirmations = {k: v for k, v in self.confirmations.items() if v[1] >= now}
+            self.confirmations[token] = (action, now + ttl)
         return dict(token=token, action=action, expires_in=ttl, hardware=action in HARDWARE,
-                    warning=NOT_SAFETY if action == "capture_stop" else None)
+                    warning=NOT_SAFETY if action == "capture_stop" else warnings.get(action) if real else None)
 
     def _gate(self, action, token):
         entry = self.confirmations.pop(token, None) if token else None
         if not entry or entry[0] != action or entry[1] < time.time():
             raise PermissionError("缺少有效的一次性确认令牌（每个动作需单独确认）")
-        if action in HARDWARE and self.backend.name != "mock":
+        if self.closing:
+            raise RuntimeError("工作台正在关闭")
+        real = self.backend.name != "mock"
+        if real and action != "capture_stop":
             if not (self.allow_hardware and self.profile.data["hardware"]["enabled"]):
-                raise PermissionError("硬件动作被禁用：需要 profile.hardware.enabled=true 且服务以 --allow-hardware 启动")
+                raise PermissionError("真实后端动作被禁用：需要 profile.hardware.enabled=true 且服务以 --allow-hardware 启动")
+            if action == "build" and (self.pipeline.running or "capture" in self.busy or "target" in self.busy):
+                raise RuntimeError("采集或目标操作期间禁止覆写固件构建产物")
+            if action in HARDWARE and "build" in self.busy:
+                raise RuntimeError("构建进行中，禁止使用可能正在被修改的固件")
         resource = ACTIONS[action]
         if action in ("flash", "reset") and (self.pipeline.running or "capture" in self.busy):
             raise RuntimeError("采集进行中，禁止烧录/复位；请先停止采集")
@@ -144,12 +160,21 @@ class Controller:
             op = Operation(action)
             self.ops[op.id] = op
             self.busy[resource] = op.id
-        threading.Thread(target=self._run, args=(op, resource), daemon=True, name=f"op-{action}").start()
+            runner = threading.Thread(target=self._run, args=(op, resource), daemon=True, name=f"op-{action}")
+            self.workers[op.id] = runner
+            runner.start()
         return op
+
+    def _notify(self, op):
+        # Optional observer errors must not leave an operation reservation stuck.
+        try:
+            self.on_change(op)
+        except Exception as exc:
+            op.emit(f"状态通知失败: {exc}")
 
     def _run(self, op, resource):
         op.state, op.started = "running", time.time()
-        self.on_change(op)
+        self._notify(op)
         done = threading.Event()
         outcome = {}
 
@@ -158,28 +183,63 @@ class Controller:
                 outcome["result"] = self.backend.run(op, self.profile, self.pipeline)
             except Cancelled:
                 outcome["cancelled"] = True
-            except Exception as exc:      # backend errors are reported, never raised into the server
+            except Exception as exc:
                 outcome["error"] = f"{type(exc).__name__}: {exc}"
             finally:
                 done.set()
+
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
-        if not done.wait(self.timeouts[op.action]):
-            op.cancel_event.set()                       # ask the backend to stop
-            done.wait(5)
-            op.state, op.error = "timed_out", f"超过 {self.timeouts[op.action]} s 未完成"
+        timeout = self.timeouts[op.action]
+        timed_out = not done.wait(timeout)
+        if timed_out:
+            op.cancel_event.set()
+            timeout_message = f"超过 {timeout} s 未完成"
+            if not done.wait(1):
+                # Publish timeout promptly, but do not release a process or capture still cleaning up.
+                with self.lock:
+                    op.error, op.finished = timeout_message, time.time()
+                    op.state = "timed_out"
+                op.emit("仍在回收资源；暂时拒绝冲突操作")
+                self._notify(op)
+        worker.join()
+        if timed_out:
+            state, error = "timed_out", timeout_message
         elif outcome.get("cancelled"):
-            op.state = "cancelled"
+            state, error = "cancelled", None
         elif "error" in outcome:
-            op.state, op.error = "failed", outcome["error"]
+            state, error = "failed", outcome["error"]
         else:
-            op.state, op.result = "succeeded", outcome.get("result")
-        op.finished = time.time()
-        if op.action == "capture_start" and op.state != "succeeded" and self.pipeline.running:
-            self.pipeline.stop()                        # never leave a half-started capture behind
+            state, error = "succeeded", None
+        if op.action == "capture_start" and state != "succeeded" and self.pipeline.session is not None:
+            if self.pipeline.running:
+                try:
+                    self.pipeline.stop()
+                except Exception as exc:
+                    op.emit(f"采集清理失败：{exc}")
         with self.lock:
+            # Release only after the child and the related workers are reaped.
             self.busy.pop(resource, None)
-        self.on_change(op)
+            op.error = error
+            op.result = outcome.get("result") if state == "succeeded" else None
+            if op.action == "capture_stop" and op.result is not None:
+                op.result["note"] = NOT_SAFETY
+            op.finished = op.finished or time.time()
+            op.state = state
+        self._notify(op)
+        with self.lock:
+            self.workers.pop(op.id, None)
+
+    def shutdown(self):
+        with self.lock:
+            self.closing = True
+            for op_id in self.workers:
+                self.ops[op_id].cancel_event.set()
+            runners = tuple(self.workers.values())
+        for runner in runners:
+            runner.join()
+        if self.pipeline.running:
+            self.pipeline.stop()
 
     def cancel(self, op_id):
         op = self.ops.get(op_id)
@@ -200,6 +260,9 @@ class Controller:
         raise TimeoutError(op_id)
 
     def status(self):
-        return dict(backend=self.backend.name, hardware_allowed=self.allow_hardware and self.profile.data["hardware"]["enabled"],
-                    busy=dict(self.busy), capture=self.pipeline.public(), note=NOT_SAFETY,
-                    operations=[op.public() for op in sorted(self.ops.values(), key=lambda o: o.created)][-50:])
+        with self.lock:
+            busy, operations = dict(self.busy), list(self.ops.values())[-50:]
+        return dict(backend=self.backend.name, hardware_allowed=self.backend.name != "mock"
+                    and self.allow_hardware and self.profile.data["hardware"]["enabled"],
+                    busy=busy, capture=self.pipeline.public(), note=NOT_SAFETY,
+                    operations=[op.public() for op in operations])

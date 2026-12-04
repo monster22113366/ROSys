@@ -48,7 +48,7 @@ Perfetto 校验（可选，O04 验收用）：从官方启动脚本 `https://get
 .venv/bin/python -m rosys motion simulate --out reports/sim                       # V3 合成单腿 mj_step 演示
 ```
 
-注意：现有 4 份历史 capture 全部 `zeroed=0`，报告会显示关节角“未知（未零位）”。这是正确结果，不是缺陷。要看到实测关节运动，须在零位标定后采集。
+固定快照的 4 份历史 capture 未零位，报告会显示关节角“未知（未零位）”。新采集的转子角/速度优先使用 `fb.rotor_pos` / `fb.rotor_vel`，仅在对应轴的有效标志为 1 时显示，无效值留空；旧档案仍支持 `fb.pos` / `fb.vel`。转子角独立于用于三维姿态的关节角 `legs.q`。
 
 ## 5. O04 性能分析
 
@@ -66,7 +66,7 @@ sh tests/prof/run.sh /tmp/prof_build                          # SDK 宿主测试
 .venv/bin/python -m tests.perfetto_check reports/prof1/trace.perfetto.json reports/prof1/profile.json
 ```
 
-`--source` 必须显式给出（measured / synthetic / host-simulated）。`trace.perfetto.json` 可在 Perfetto UI 打开。
+`--source` 必须显式给出（measured / synthetic / host-simulated）。`trace.perfetto.json` 可在 Perfetto UI 打开。包序号遇到断点时，尚未闭合的调用标记为不完整，不计入耗时统计，也不会导出为完整区间；不跨断点匹配外部时钟同步记录。
 
 ## 6. O05 统一工作台
 
@@ -77,10 +77,18 @@ sh tests/prof/run.sh /tmp/prof_build                          # SDK 宿主测试
 
 - 启动后终端打印 `http://127.0.0.1:8765/#token=…`，用浏览器打开。令牌只在内存中，重启失效。
 - 只绑定回环地址；`--host 0.0.0.0` 被拒绝（除非 `--unsafe-bind`）。
-- 当前只有 mock 后端：构建、烧录、复位均为模拟，不会触碰调试器；“开始采集”使用由 schema 生成的合成 V1 帧，数据写入 profile 的 `outputs.captures`（默认 `workbench_data/`）。
+- 上面的默认配置始终是 mock：构建、烧录、复位均为模拟，不触碰调试器；“开始采集”使用由 schema 生成的合成 V1 帧，数据写入配置的 `outputs.captures`（默认 `workbench_data/`）。
 - 每个动作都要先确认；停止采集不是安全停机。
 - AI：服务打印第二个只读令牌；`ROSYS_AI_TOKEN=<令牌> .venv/bin/python -m rosys workbench mcp --url http://127.0.0.1:8765` 作为 MCP stdio 服务器接入 AI 客户端。AI 只能查询与提议，执行需在“实验控制”面板人工批准。
 - 布局自动保存到 `<outputs 上级>/workbench_layout.json`；“重置布局”恢复默认。
+
+### 台架模式（新后端，未做实机验收）
+
+- 不要在原 MCU 工作树或 Codex 占用调试器期间执行。本例假设已有独立 MCU 工程副本，受控台架、急停、动力隔离和调试器交接都由操作者确认。
+- 复制 `configs/dog_test.workbench.hardware.example.json` 为同目录下的 `dog_test.workbench.hardware.local.json`。核查隔离的 `root`、配置过的 Debug 构建目录、同一构建产出的 ELF/MAP/schema、OpenOCD 可执行文件及 RTT 专用配置。不要把带烧录副作用的 `openocd.cfg` 填到 RTT 配置。在 `hardware.probe_serial` 填 USB/AP 枚举序列号，在 `hardware.dap_info_serial` 填 DAP_Info/STA 序列号；两者可能不同，不自动选择探针。台架模板使用这台机器的补丁版原生程序 `/usr/local/lib/openocd-rosys/openocd`、对应脚本目录及已核对的 SHA-256。不要使用会覆盖 DAP_Info 期望值的旧包装器。升级 OpenOCD 时重新核对补丁、二进制指纹和适配器身份。
+- 先用 `workbench check --project configs/dog_test.workbench.hardware.local.json` 检查路径。这只读配置，不接触硬件，不代表实际板子已经就绪。
+- 模板默认 `hardware.enabled=false`。取得台架授权后，由操作者在本地副本显式打开它，并只在回环地址用 `workbench serve --project configs/dog_test.workbench.hardware.local.json --allow-hardware` 启动。每个动作另外确认。真实「构建」使用配置中的命令；「烧录」写入并校验固件，烧录过程可能执行 reset/init，完成时不会发出 reset/run；「复位」会重新运行板上现有固件，不证明它是所选 ELF；操作前由操作者核对。不要把「停止采集」当成急停。
+- 实时采集使用工作台管理的本机 RTT，并核对板端与 ELF/schema 的身份；不与另一 OpenOCD 会话并用。归档要区分真实/模拟来源、结束原因与是否有不连续。最终现场判据见 `HARDWARE_ACCEPTANCE_PLAN.md`，未通过前不将此后端视为已验收。
 
 ## 7. 人工审核入口（最小复现）
 

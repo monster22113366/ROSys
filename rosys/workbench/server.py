@@ -21,9 +21,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from rosys import __version__
-from .control import ACTIONS, NOT_SAFETY, Controller, MockBackend
+from .control import ACTIONS, NOT_SAFETY, Controller
 from .pipeline import Pipeline
-from .profile import load_profile
+from .profile import Profile, load_profile
 from .store import Store
 from .terminal import TerminalManager
 
@@ -35,9 +35,9 @@ AI_READ_TOOLS = ("project", "experiments", "status", "memory_summary", "memory_l
 
 class State:
     def __init__(self, profile_path, allow_hardware=False, backend=None, detach_grace_s=30.0, shell=None):
-        self.profile = load_profile(profile_path)
+        self.profile = profile_path if isinstance(profile_path, Profile) else load_profile(profile_path)
         self.pipeline = Pipeline()
-        self.controller = Controller(self.profile, self.pipeline, backend or MockBackend(), allow_hardware)
+        self.controller = Controller(self.profile, self.pipeline, backend, allow_hardware)
         self.store = Store(self.profile)
         self.terminals = TerminalManager(self.profile.root, detach_grace_s, shell)
         self.ui_token = secrets.token_urlsafe(24)
@@ -50,10 +50,14 @@ class State:
 def create_app(state: State, allowed_origins=()):
     @asynccontextmanager
     async def lifespan(_app):
-        yield
-        state.terminals.shutdown()            # the backend owns every PTY: none survive the server
-        if state.pipeline.running:
-            state.pipeline.stop()
+        try:
+            yield
+        finally:
+            # Closing the server must cancel operations and wait for every owned child and capture.
+            try:
+                await asyncio.to_thread(state.controller.shutdown)
+            finally:
+                state.terminals.shutdown()
 
     app = FastAPI(title="ROSys Workbench", version=__version__, docs_url=None, redoc_url=None, openapi_url=None,
                   lifespan=lifespan)

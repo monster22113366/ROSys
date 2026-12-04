@@ -16,8 +16,8 @@
 | H08 | O04 | DWT 与回绕 | 运行 > 2×42.9 s（100 MHz） | 主机解开回绕，统计连续；SYNC 有效 |
 | H09 | O04 | 抢占 | FDCAN ISR 插桩 | IPSR 上下文正确，exclusive 扣除已插桩 ISR |
 | H10 | O04 | 传输通道 | 与 O01 协商 RTT 通道/组号与带宽 | 遥测 + profiler 合计不超过实测吞吐；丢弃计数与 System 统计一致 |
-| H11 | O05 | 真实后端 | 实现 RealBackend（cmake/OpenOCD），`hardware.enabled=true` + `--allow-hardware` | 构建/烧录/复位/采集各自确认；采集中禁止烧录；超时与取消可回读错误 |
-| H12 | O05 | 实时采集 | `transport=rtt-tcp` 接入 OpenOCD RTT 端口 | raw.bin 与 O01 capture.py 同时段字节一致；断线后记录不中断或明确结束原因 |
+| H11 | O05 | 真实后端 | 用默认关闭的台架配置，核对两种探针身份后单独启用 `hardware.enabled=true` + `--allow-hardware` | 构建/烧录/复位/采集各自确认；采集中禁止烧录；超时与取消可回读错误 |
+| H12 | O05 | 实时采集 | 用工作台独占 RTT 采集，再用 O01 工具离线解码同一份 `raw.bin`；不要同时开启第二个采集器 | 身份、有效起点、帧/序号和错误统计一致；断线保留原始字节并记录明确结束原因 |
 | H13 | 全部 | 联合 | 一次完整实验：构建 → 内存报告 → 烧录 → 采集 → 运动回放 → 性能报告 → 导出 ZIP | 每一步留证据，身份（ELF SHA / schema 指纹 / CRC）全链路一致 |
 
 停止采集仅停止数据接收；任何验收中的安全停机必须使用机器人自身的急停与 PASSIVE 命令。

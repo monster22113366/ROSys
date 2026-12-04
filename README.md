@@ -8,7 +8,7 @@
 | O02 | 静态内存分析：ELF/MAP/芯片容量对账、六视图单文件离线报告 | `rosys memory …` |
 | O03 | 运动可视化：MuJoCo 位姿重建、目标/实际对照、回放、V3 合成物理演示 | `rosys motion …` |
 | O04 | 动态性能分析：Cortex-M7 DWT C SDK + 主机统计 + Perfetto 导出 | `firmware/rosys_prof`、`rosys profile …` |
-| O05 | 统一工作台：工程配置、实验控制（mock）、数据管线、历史、终端、AI/MCP | `rosys workbench …` |
+| O05 | 统一工作台：工程配置、实验控制（默认 mock）、数据管线、历史、终端、AI/MCP | `rosys workbench …` |
 
 ## 快速开始
 
@@ -22,7 +22,7 @@ scripts/node-env npm ci && scripts/node-env npm run build
 ## 状态（2026-12-03）
 
 - 离线联合回归 34/34 通过（`docs/TEST_REPORT.md`，证据在 `evidence/S06/run/`）。
-- **未进行任何真实硬件验收**；全部硬件动作均为 mock。硬件验收计划见 `docs/HARDWARE_ACCEPTANCE_PLAN.md`。
+- 开发副本默认仍用 mock。修复 O02 MAP 漏报、O03 新版转子字段、O04 跨缺包调用；O05 的真实后端必须显式开启，尚未做实机验收。见 `docs/OPERATIONS.md` 与 `docs/HARDWARE_ACCEPTANCE_PLAN.md`。
 - 所有验证基于 dog_test 只读快照 `snapshots/dog_test_20261203T071335Z/`（见 `SHA256SUMS`）。
 
 ## 文档

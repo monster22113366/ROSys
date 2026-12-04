@@ -1,16 +1,24 @@
-"""O05 tests: profile, control state machine, data pipeline, history, terminal, server security. All mock."""
+"""O05 tests: mock + fake OpenOCD (ordinary local subprocess and loopback, never a probe)."""
+import hashlib
 import io
 import json
 import os
 import shutil
+import socket
+import sys
 import tempfile
 import time
+import threading
 import unittest
 import zipfile
 from pathlib import Path
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from rosys.workbench import hardware
 from rosys.workbench.control import Controller, MockBackend, RealBackend
 from rosys.workbench.pipeline import FrameEncoder, Pipeline, load_o01_protocol
 from rosys.workbench.profile import load_profile
@@ -19,20 +27,20 @@ from rosys.workbench.store import Store
 from rosys.workbench.terminal import TerminalManager
 
 REPO = Path(__file__).resolve().parents[1]
-SNAP = REPO / "snapshots/dog_test_20261203T071335Z"
+SNAP = (REPO / "snapshots/dog_test_20261203T071335Z").resolve()
 SCHEMA = SNAP / "captures/20261202_162435_905452_static_swd3600/schema.json"
 
 
-def make_profile(root, **over):
+def make_profile(directory, **over):
     data = json.loads((REPO / "configs/dog_test.workbench.json").read_text())
     data["root"] = str(SNAP)
     data["chip"] = str(REPO / "rosys/assets/stm32h723vg.json")
     data["motion"]["robot"] = str(REPO / "rosys/assets/robots/dog_test_8dof.json")
     data["profiler"]["zones"] = str(REPO / "tests/prof/rosys_prof_zones.def")
-    data["outputs"] = {k: str(Path(root) / "data" / k) for k in ("captures", "memory_reports", "analysis")}
+    data["outputs"] = {k: str(Path(directory) / "data" / k) for k in ("captures", "memory_reports", "analysis")}
     for k, v in over.items():
         data[k] = v
-    path = Path(root) / "project.json"
+    path = Path(directory) / "project.json"
     path.write_text(json.dumps(data))
     return path
 
@@ -74,6 +82,24 @@ class ProfileTests(Base):
             p.write_text(json.dumps(bad))
             with self.assertRaises(ValueError):
                 load_profile(p)
+
+
+    def test_real_binary_pin_and_native_adapter(self):
+        binary = self.dir / "never-executed"
+        binary.write_bytes(b"\x7fELF" + hardware.PATCH_MARKER)
+        binary.chmod(0o700)
+        scripts = self.dir / "scripts"
+        for cfg in ("interface/cmsis-dap.cfg", "target/stm32h7x.cfg"):
+            path = scripts / cfg
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        profile_path = make_profile(self.dir, telemetry=dict(openocd=dict(binary=str(binary), scripts=str(scripts),
+                                                                          binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())))
+        command = hardware._openocd_command(load_profile(profile_path))
+        self.assertEqual(command[:3], [str(binary), "-s", str(scripts)])
+        binary.write_bytes(b"#!/bin/sh\n# " + hardware.PATCH_MARKER)
+        with self.assertRaisesRegex(PermissionError, "不匹配"):
+            hardware._openocd_command(load_profile(profile_path))
 
 
 class ControlTests(Base):
@@ -130,13 +156,35 @@ class ControlTests(Base):
 
     def test_real_backend_and_hardware_gate(self):
         c = Controller(self.profile, Pipeline(), RealBackend(), allow_hardware=False)
-        with self.assertRaisesRegex(PermissionError, "硬件动作被禁用"):
+        with self.assertRaisesRegex(PermissionError, "动作被禁用"):
             c.submit("flash", c.request_confirmation("flash")["token"])
         prof = load_profile(make_profile(self.dir, hardware={"enabled": True, "backend": "openocd"}))
         c = Controller(prof, Pipeline(), RealBackend(), allow_hardware=True)
         op = c.wait(c.submit("flash", c.request_confirmation("flash")["token"]).id)
         self.assertEqual(op.state, "failed")
-        self.assertIn("禁用", op.error)
+        self.assertIn("probe_serial", op.error)
+
+    def test_timeout_does_not_release_busy_before_worker_exits(self):
+        release = threading.Event()
+        started = threading.Event()
+
+        class SlowBackend(MockBackend):
+            def run(self, *args):
+                started.set()
+                release.wait(8)
+
+        c = Controller(self.profile, Pipeline(), SlowBackend(), timeouts={"flash": 0.1})
+        try:
+            op = c.submit("flash", c.request_confirmation("flash")["token"])
+            self.assertTrue(started.wait(1))
+            self.assertEqual(c.wait(op.id, 3).state, "timed_out")
+            self.assertEqual(c.busy.get("target"), op.id)
+            with self.assertRaisesRegex(RuntimeError, "占用"):
+                c.submit("reset", c.request_confirmation("reset")["token"])
+        finally:
+            release.set()
+            c.shutdown()
+        self.assertFalse(c.busy)
 
     def test_failed_capture_start_leaves_no_session(self):
         c = self.ctl(backend=dict(fail={"capture_start"}))
@@ -360,10 +408,6 @@ class ServerTests(Base):
         self.assertNotIn(sid, self.state.terminals.sessions)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class McpTests(Base):
     def test_mcp_tools_are_read_only_or_proposals(self):
         import asyncio
@@ -380,3 +424,181 @@ class McpTests(Base):
         out = asyncio.run(server.call_tool("status", {}))
         self.assertIn("mock", json.dumps(out, default=str, ensure_ascii=False))
         state.terminals.shutdown()
+
+
+FAKE_OPENOCD = """import hashlib, json, os, socket, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+usb = os.environ["ROSYS_DAP_SERIAL"]
+dap = os.environ["ROSYS_EXPECT_DAP_SERIAL"]
+elf = os.environ.get("ROSYS_ELF")
+record = dict(argv=args, usb=usb, dap=dap, pid=os.getpid(),
+              elf_sha=hashlib.sha256(Path(elf).read_bytes()).hexdigest() if elf else None)
+with open("fake-calls.jsonl", "a") as f:
+    f.write(json.dumps(record) + "\\n")
+print("Info : CMSIS-DAP: Serial# = " + dap, flush=True)
+if not any(a.startswith("set RTT_PORT ") for a in args):
+    sys.exit(0)
+port = int(next(a.split()[-1] for a in args if a.startswith("set RTT_PORT ")))
+with socket.socket() as listener:
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", port))
+    listener.listen(1)
+    print("ROSYS_WATERMARK 2", flush=True)
+    stream, _ = listener.accept()
+    with stream:
+        stream.sendall(Path("fake-wire.bin").read_bytes())
+        while not Path("fake-disconnect").exists():
+            if Path("fake-restart").exists():
+                stream.sendall(Path("fake-wire.bin").read_bytes())
+                Path("fake-restart").unlink()
+            time.sleep(0.02)
+"""
+
+
+class RealBackendTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.fake = self.dir / "fake_openocd.py"
+        self.fake.write_text(FAKE_OPENOCD)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        config_path = self.dir / "openocd_rtt.cfg"
+        config_path.write_text("# fake only; nothing in this file is executed\n")
+        self.profile_path = make_profile(
+            self.dir, root=str(self.dir),
+            hardware=dict(enabled=True, backend="openocd", probe_serial="fake-usb-AP", dap_info_serial="fake-DAP-STA"),
+            telemetry=dict(tools=str(SNAP / "tools/telemetry"), schema=str(SCHEMA), transport="rtt-tcp",
+                           host="127.0.0.1", port=port,
+                           openocd=dict(config=str(config_path), heartbeat_timeout_s=2)),
+            firmware=dict(elf=str(SNAP / "build/dog_test.elf")),
+            build=dict(command=[sys.executable, "-c", "print('FAKE HOST BUILD ONLY')"], cwd=".", timeout_s=5),
+        )
+        self.profile = load_profile(self.profile_path)
+        self.elf_path = self.profile.resolve("firmware", "elf")
+        self.identity, _ = hardware.elf_identity(*hardware.read_arm_elf(self.elf_path))
+        patches = [
+            patch("rosys.workbench.hardware._openocd_command",
+                  return_value=[sys.executable, str(self.fake), *hardware.DONT_EXPOSE_DEBUG]),
+            patch("rosys.workbench.hardware.claim_target", side_effect=lambda *_: nullcontext()),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _wire(self, crc_offset=0, same_chunk_mismatch=False):
+        schema = json.loads(SCHEMA.read_text())
+        enc = FrameEncoder(schema)
+        group = next(g for g in enc.groups if g["id"] == 0)
+        tag = int(schema["fingerprint"][:16], 16)
+        crc = self.identity["elf_flash_crc32"]
+        vals = dict(schema_tag=tag, firmware_crc=crc ^ crc_offset)
+        enc.seq[0] = 1
+        stale = enc.frame(group, 100_000, {"schema_tag": tag ^ 1, "firmware_crc": crc})
+        fresh = enc.frame(group, 1_100_000, vals)
+        if same_chunk_mismatch:
+            fresh += enc.frame(group, 2_100_000, dict(schema_tag=tag, firmware_crc=crc ^ 1))
+        block = stale + fresh
+        (self.dir / "fake-wire.bin").write_bytes(block)
+        return block
+
+    def _api_call(self, c, state, action):
+        headers = dict(Authorization=f"Bearer {state.ui_token}")
+        tok = c.post(f"/api/v1/actions/{action}/confirm", headers=headers)
+        self.assertEqual(tok.status_code, 200, tok.text)
+        res = c.post(f"/api/v1/actions/{action}", headers=headers, json={"confirm": tok.json()["token"]})
+        self.assertIn(res.status_code, (200, 202), res.text)
+        return state.controller.wait(res.json()["id"], 12)
+
+    def _calls(self):
+        return [json.loads(line) for line in (self.dir / "fake-calls.jsonl").read_text().splitlines()]
+
+    def test_real_api_build_flash_reset_and_gated_rtt(self):
+        wire = self._wire()
+        state = State(self.profile_path, allow_hardware=True)
+        self.assertEqual(state.controller.backend.name, "openocd")
+        with TestClient(create_app(state)) as c:
+            for action in ("build", "flash", "reset", "capture_start"):
+                op = self._api_call(c, state, action)
+                self.assertEqual(op.state, "succeeded", (action, op.error, op.log[-10:]))
+                if action in ("build", "flash"):
+                    self.assertEqual(op.result["elf_sha256"], self.identity["elf_sha256"])
+            cap = Path(op.result["capture"]["dir"])
+            self.assertEqual(op.result["capture"]["identity"], "matched")
+            with self.assertRaisesRegex(RuntimeError, "采集进行中"):
+                state.controller.submit("flash", state.controller.request_confirmation("flash")["token"])
+            stopped = self._api_call(c, state, "capture_stop")
+            self.assertEqual(stopped.state, "succeeded", (stopped.error, stopped.log))
+            self.assertIn("不是安全停机", stopped.result["note"])
+        self.assertEqual((cap / "raw.bin").read_bytes(), wire)
+        meta = json.loads((cap / "metadata.json").read_text())
+        self.assertEqual(meta["next_system_sequence"], 2)
+        self.assertEqual(meta["identity"], "matched")
+        self.assertEqual(meta["decoded_frames"], {"system": 1})
+        self.assertEqual(meta["offline_export"]["frames"], {"system": 1})
+        self.assertEqual(meta["continuity"]["prestart_frames"], 1)
+        rows = self._calls()
+        self.assertEqual(len(rows), 3)
+        self.assertIn("program [env ROSYS_ELF] verify exit", rows[0]["argv"])
+        self.assertIn("init; reset run; shutdown", rows[1]["argv"])
+        self.assertEqual(rows[0]["elf_sha"], self.identity["elf_sha256"])
+        self.assertEqual(rows[2]["elf_sha"], self.identity["elf_sha256"])
+        for row in rows:
+            self.assertEqual((row["usb"], row["dap"]), ("fake-usb-AP", "fake-DAP-STA"))
+            self.assertFalse(Path(f"/proc/{row['pid']}").exists(), row["pid"])
+
+    def test_mismatch_from_fresh_system_is_not_committed_as_success(self):
+        for params in (dict(crc_offset=1), dict(same_chunk_mismatch=True)):
+            self._wire(**params)
+            state = State(self.profile_path, allow_hardware=True)
+            with TestClient(create_app(state)) as c:
+                op = self._api_call(c, state, "capture_start")
+                self.assertEqual(op.state, "failed", (params, op.error))
+                self.assertIn("mismatch", op.error)
+            self.assertFalse(state.pipeline.running)
+        captures = list(self.profile.output("captures").iterdir())
+        self.assertEqual(len(captures), 2)
+        for cap in captures:
+            m = json.loads((cap / "metadata.json").read_text())
+            self.assertEqual(m["identity"], "mismatch")
+            self.assertIn("mismatch", m["offline_export"]["problem"])
+
+    def test_disconnect_shuts_down_and_archives_without_user_stop(self):
+        self._wire()
+        state = State(self.profile_path, allow_hardware=True)
+        with TestClient(create_app(state)) as c:
+            op = self._api_call(c, state, "capture_start")
+            self.assertEqual(op.state, "succeeded", op.error)
+            session = state.pipeline.session
+            (self.dir / "fake-disconnect").touch()
+            self.assertTrue(session.done.wait(5))
+            self.assertIn("断开", session.end_reason)
+            self.assertFalse(state.pipeline.running)
+            self.assertTrue((session.dir / "metadata.json").is_file())
+        self.assertFalse(Path(f"/proc/{self._calls()[-1]['pid']}").exists())
+
+    def test_server_shutdown_stops_live_capture_and_archives(self):
+        self._wire()
+        state = State(self.profile_path, allow_hardware=True)
+        with TestClient(create_app(state)) as c:
+            op = self._api_call(c, state, "capture_start")
+            self.assertEqual(op.state, "succeeded", op.error)
+            session = state.pipeline.session
+        self.assertFalse(session.running)
+        self.assertTrue((session.dir / "metadata.json").is_file())
+        self.assertFalse(Path(f"/proc/{self._calls()[-1]['pid']}").exists())
+
+    def test_real_binding_refused_even_with_unsafe_bind(self):
+        from rosys.workbench.cli import run
+        args = SimpleNamespace(cmd="serve", project=self.profile_path, host="0.0.0.0",
+                               unsafe_bind=True, allow_hardware=True, port=8765)
+        with patch("uvicorn.run") as serving:
+            with self.assertRaisesRegex(PermissionError, "回环"):
+                run(args)
+            serving.assert_not_called()
+        self.assertFalse((self.dir / "fake-calls.jsonl").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

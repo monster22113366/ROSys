@@ -3,11 +3,13 @@
 All paths in a profile are relative to the profile file's directory unless absolute.
 Nothing here is specific to dog_test. Hardware actions are disabled unless
 ``hardware.enabled`` is true AND the server was started with --allow-hardware;
-the latter is never done in this delivery.
+the default backend is mock.
 """
 import copy
 import hashlib
 import json
+import math
+import re
 from pathlib import Path
 
 MODEL = "rosys.project/1"
@@ -20,20 +22,22 @@ DEFAULTS = {
     "build": {"command": ["cmake", "--build", "build"], "cwd": ".", "timeout_s": 600},
     "firmware": {"elf": None, "map": None, "ld": None, "compile_commands": None},
     "telemetry": {"tools": None, "schema": None, "transport": "rtt-tcp", "host": "127.0.0.1", "port": 9090,
-                  "openocd": {"config": None, "binary": "openocd"}},
+                  "openocd": {"config": None, "binary": "openocd", "scripts": None, "binary_sha256": None,
+                              "swd_khz": 20000, "poll_ms": 10,
+                              "heartbeat_timeout_s": 5}},
     "outputs": {"captures": "rosys_data/captures", "memory_reports": "rosys_data/memory_reports",
                 "analysis": "rosys_data/analysis"},
     "motion": {"robot": None},
     "profiler": {"zones": None},
-    "hardware": {"enabled": False, "backend": "mock"},
+    "hardware": {"enabled": False, "backend": "mock", "probe_serial": None, "dap_info_serial": None, "control_swd_khz": 3600},
     "memory": {"confirmed_partition": None, "reserved_sections": ["._user_heap_stack"]},
 }
 PATH_KEYS = [("root",), ("chip",), ("firmware", "elf"), ("firmware", "map"), ("firmware", "ld"),
              ("firmware", "compile_commands"), ("telemetry", "tools"), ("telemetry", "schema"),
-             ("telemetry", "openocd", "config"), ("motion", "robot"), ("profiler", "zones"),
-             ("outputs", "captures"), ("outputs", "memory_reports"), ("outputs", "analysis")]
+             ("telemetry", "openocd", "config"), ("telemetry", "openocd", "scripts"), ("motion", "robot"), ("profiler", "zones"),
+             ("outputs", "captures"), ("outputs", "memory_reports"), ("outputs", "analysis"), ("build", "cwd")]
 ROOT_RELATIVE = {("firmware", k) for k in ("elf", "map", "ld", "compile_commands")} | {
-    ("telemetry", "tools"), ("telemetry", "schema"), ("telemetry", "openocd", "config"), ("profiler", "zones")} | {
+    ("telemetry", "tools"), ("telemetry", "schema"), ("telemetry", "openocd", "config"), ("telemetry", "openocd", "scripts"), ("profiler", "zones")} | {
     ("outputs", k) for k in ("captures", "memory_reports", "analysis")} | {("build", "cwd")}
 
 
@@ -130,8 +134,9 @@ def validate(data):
     cmd = data["build"]["command"]
     if not (isinstance(cmd, list) and cmd and all(isinstance(x, str) for x in cmd)):
         problems.append("build.command 必须是非空字符串数组（不经过 shell）")
-    if not isinstance(data["build"].get("timeout_s"), (int, float)) or data["build"]["timeout_s"] <= 0:
-        problems.append("build.timeout_s 必须为正数")
+    timeout = data["build"].get("timeout_s")
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+        problems.append("build.timeout_s 必须为有限正数")
     if data["telemetry"]["transport"] not in ("rtt-tcp", "file", "mock"):
         problems.append("telemetry.transport 只能是 rtt-tcp/file/mock")
     port = data["telemetry"]["port"]
@@ -141,6 +146,28 @@ def validate(data):
         problems.append("hardware.backend 只能是 mock/openocd")
     if not isinstance(data["hardware"]["enabled"], bool):
         problems.append("hardware.enabled 必须是布尔值")
+    for key in ("probe_serial", "dap_info_serial"):
+        serial = data["hardware"][key]
+        if serial is not None and (not isinstance(serial, str) or not serial.strip() or len(serial) > 128
+                                   or any(ord(c) < 32 for c in serial)):
+            problems.append(f"hardware.{key} 必须是非空字符串或 null")
+    control_swd = data["hardware"]["control_swd_khz"]
+    if type(control_swd) is not int or not 1 <= control_swd <= 30000:
+        problems.append("hardware.control_swd_khz 需为 1–30000 的整数")
+    ocd = data["telemetry"]["openocd"]
+    if not isinstance(ocd.get("binary"), str) or not ocd["binary"].strip():
+        problems.append("telemetry.openocd.binary 必须为可执行文件名或路径")
+    sha = ocd.get("binary_sha256")
+    if sha is not None and (not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", sha)):
+        problems.append("telemetry.openocd.binary_sha256 必须为 64 位十六进制字符串或 null")
+    for field, max_value in (("swd_khz", 30000), ("poll_ms", 1000)):
+        if type(ocd.get(field)) is not int or not 1 <= ocd[field] <= max_value:
+            problems.append(f"telemetry.openocd.{field} 必须为 1–{max_value} 的整数")
+    seconds = ocd.get("heartbeat_timeout_s")
+    if type(seconds) not in (int, float) or not math.isfinite(seconds) or not 0.5 <= seconds <= 60:
+        problems.append("telemetry.openocd.heartbeat_timeout_s 必须为 0.5–60 秒")
+    if data["hardware"]["backend"] == "openocd" and not isinstance(data["telemetry"]["host"], str):
+        problems.append("telemetry.host 必须为字符串")
     if problems:
         raise ValueError("工程配置无效: " + "; ".join(problems))
 

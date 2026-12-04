@@ -1,0 +1,60 @@
+{
+  "model": "rosys.project/1",
+  "comment": "台架配置模板，默认禁止硬件。不要把 root 指到正在开发的正式 MCU 工作树。",
+  "name": "dog_test (bench example)",
+  "root": "../../dog_test-rosys-bench",
+  "chip": "../rosys/assets/stm32h723vg.json",
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "--preset",
+      "Debug"
+    ],
+    "cwd": ".",
+    "timeout_s": 600
+  },
+  "firmware": {
+    "elf": "build/Debug/dog_test.elf",
+    "map": "build/Debug/dog_test.map",
+    "ld": "STM32H723XG_FLASH.ld",
+    "compile_commands": "build/Debug/compile_commands.json"
+  },
+  "telemetry": {
+    "tools": "tools/telemetry",
+    "schema": "build/Debug/telemetry/schema.json",
+    "transport": "rtt-tcp",
+    "host": "127.0.0.1",
+    "port": 9090,
+    "openocd": {
+      "binary": "/usr/local/lib/openocd-rosys/openocd",
+      "config": "openocd_rtt.cfg",
+      "swd_khz": 20000,
+      "poll_ms": 10,
+      "heartbeat_timeout_s": 5,
+      "scripts": "/usr/local/lib/openocd-rosys/scripts",
+      "binary_sha256": "6847b7d911da4cc5ca2c4acf3acdb744911aca3f875608c756089d7311ae5ce2"
+    }
+  },
+  "outputs": {
+    "captures": "../rosys-bench-output/captures",
+    "memory_reports": "../rosys-bench-output/memory_reports",
+    "analysis": "../rosys-bench-output/analysis"
+  },
+  "motion": {
+    "robot": "../rosys/assets/robots/dog_test_8dof.json"
+  },
+  "hardware": {
+    "enabled": false,
+    "backend": "openocd",
+    "probe_serial": null,
+    "dap_info_serial": null,
+    "control_swd_khz": 3600
+  },
+  "memory": {
+    "confirmed_partition": null,
+    "reserved_sections": [
+      "._user_heap_stack"
+    ]
+  }
+}
