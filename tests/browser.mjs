@@ -44,7 +44,7 @@ try {
       { await page.click(tab); await page.until(() => page.evaluate(`document.querySelector('h1').textContent===${JSON.stringify(tab)}`), '切换到 ' + tab) }
     step('六个导航入口全部真实跳转')
 
-    await page.click(dataSection.region)
+    await page.click(dataSection.region, {scope:"button.resource-ring",exact:false})
     await page.text('容量'); await page.click('放大'); await page.text('2×'); step('总览 → 地址布局、放大')
     await page.evaluate(`document.querySelector('button[aria-label="展开 .data"]').click()`)
     await page.click('LMA ' + fmt(dataSection.lma))
@@ -68,7 +68,7 @@ try {
 
     await page.click('Treemap')
     await page.until(() => page.evaluate("!!document.querySelector('canvas')"), 'Treemap canvas')
-    await page.setValue('.toolbar select', '目标文件'); await page.text('块，合计'); step('Treemap 渲染并切换维度')
+    await page.setValue('.toolbar select', '目标文件'); await page.text('百分比分母'); step('Treemap 渲染并切换维度')
 
     await page.click('模块树'); await page.text('实际链接贡献')
     assert(await page.evaluate(`document.body.innerText.includes(' = 已分配 Section 合计')`), '模块+填充+预留 应等于 Section 合计')

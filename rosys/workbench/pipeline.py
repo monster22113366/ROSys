@@ -123,6 +123,32 @@ class MockSource:
             time.sleep(0.01)
 
 
+class ReplaySource:
+    """Replay intact V1 frame boundaries and recorded gaps at device timestamp pace."""
+
+    def __init__(self, path, rate=1):
+        self.path = Path(path)
+        self.rate = rate
+        self.finished = False
+
+    def chunks(self, stop):
+        origin, started = None, time.monotonic()
+        with self.path.open("rb") as raw:
+            while (header := raw.read(18)) and not stop.is_set():
+                if len(header) < 18 or header[:2] != b"\xa5\x5a":
+                    yield header + raw.read()
+                    break
+                size, _, stamp = struct.unpack_from("<HIQ", header, 4)
+                rest = raw.read(size + 2)
+                if stamp != 2**64 - 1:
+                    if origin is None:
+                        origin = stamp
+                    if stop.wait(max(0, (stamp-origin)/1e6/self.rate - (time.monotonic()-started))):
+                        break
+                yield header + rest
+        self.finished = not stop.is_set()
+
+
 class Subscriber:
     def __init__(self, maxsize=512):
         self.q = queue.Queue(maxsize)
@@ -173,6 +199,8 @@ class CaptureSession:
         self.started = datetime.now(timezone.utc).isoformat()
         self.end_reason = None
         self.archive_error = None
+        self.tools_dir = tools_dir
+        self.stage = "recording"
         self.threads = [threading.Thread(target=self._record, daemon=True, name="capture-record"),
                         threading.Thread(target=self._decode, daemon=True, name="capture-decode")]
         for t in self.threads:
@@ -249,7 +277,7 @@ class CaptureSession:
                             start_seen = True
                     values = {k: None if isinstance(v, float) and not math.isfinite(v) else v
                               for k, v in frame.fields.items()}
-                    item = dict(group=name, seq=frame.sequence, t_us=frame.timestamp_us, fields=values)
+                    item = dict(group=name, seq=frame.sequence, t_us=frame.timestamp_us if frame.timestamp_us < 2**53 else None, fields=values)
                     with self.lock:
                         subs = list(self.subscribers)
                     for sub in subs:
@@ -278,21 +306,17 @@ class CaptureSession:
                 meta.update(identity=self.decoder.identity, reported=self.decoder.reported, valid_start_offset=self.decoder.start,
                             continuity=dict(self.decoder.counts), sequence_gaps=dict(self.sequence_gaps),
                             identity_problem=self.decoder.problem)
-            try:
-                meta["offline_export"] = self.export_csv()
-            except Exception as exc:
-                self.archive_error = str(exc)
-                meta["offline_export"] = {"error": self.archive_error}
-            path = self.dir / ".metadata.json.tmp"
-            path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-            path.replace(self.dir / "metadata.json")
+            from .telemetry import finalize
+            self.stage = "decoding"
+            finalize(self.dir, meta, self._new_decoder, lambda stage: setattr(self, "stage", stage))
         except Exception as exc:
             self.archive_error = str(exc)
+            self.stage = "failed"
         finally:
             self.done.set()
 
     def subscribe(self, maxsize=512):
-        s = Subscriber(maxsize)
+        s = Subscriber(max(1, min(maxsize, 4096)))
         with self.lock:
             self.subscribers.add(s)
         return s
@@ -311,36 +335,9 @@ class CaptureSession:
         return self.public()
 
     def export_csv(self):
-        """Re-decode raw.bin from scratch (O01 decoder) into data/<group>.csv; live decoding is not reused."""
-        import csv
-        decoder = self._new_decoder()
-        (self.dir / "data").mkdir(exist_ok=True)
-        writers, files, counts = {}, [], Counter()
-        try:
-            with open(self.dir / "raw.bin", "rb") as fh:
-                while block := fh.read(1 << 16):
-                    for frame in decoder.feed(block):
-                        self._write(frame, writers, files, counts, csv)
-                for frame in decoder.feed(b"", final=True):
-                    self._write(frame, writers, files, counts, csv)
-        finally:
-            for f in files:
-                f.close()
-        result = dict(frames=dict(counts), errors=dict(decoder.errors))
-        if self.session_class:
-            result.update(identity=decoder.identity, reported=decoder.reported, continuity=dict(decoder.counts),
-                          valid_start_offset=decoder.start, problem=decoder.problem)
-        return result
-
-    def _write(self, frame, writers, files, counts, csv):
-        name = self.names.get(frame.group_id, str(frame.group_id))
-        if name not in writers:
-            f = open(self.dir / "data" / f"{name}.csv", "w", newline="")
-            files.append(f)
-            writers[name] = csv.writer(f)
-            writers[name].writerow(["timestamp_us", "sequence", *frame.fields])
-        writers[name].writerow([frame.timestamp_us, frame.sequence, *frame.fields.values()])
-        counts[name] += 1
+        """Re-decode the authoritative bytes; shared with history reanalysis."""
+        from .telemetry import decode_csv
+        return decode_csv(self.dir, self.schema, self._new_decoder())
 
     @property
     def running(self):
@@ -352,13 +349,15 @@ class CaptureSession:
         return dict(dir=str(self.dir), running=self.running, bytes_received=self.bytes_received,
                     frames=dict(self.frames), decoder_errors=dict(self.decoder.errors),
                     decode_backlog_drops=self.decode_backlog_drops, subscriber_drops=drops,
-                    source=self.meta.get("source"), end_reason=self.end_reason, archive_error=self.archive_error,
+                    source=self.meta.get("source"), stage=self.stage, name=self.dir.name, end_reason=self.end_reason, archive_error=self.archive_error,
                     identity=getattr(self.decoder, "identity", None))
 
 
 class Pipeline:
     def __init__(self):
         self.session = None
+        self.last = None
+        self.selection = None
 
     @property
     def running(self):
@@ -372,9 +371,18 @@ class Pipeline:
             raise ValueError("profile.telemetry.schema 与 telemetry.tools 必须配置")
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
         directory = profile.output("captures") / f"{stamp}_mock"
-        source = MockSource(json.loads(Path(schema).read_text()), rate=rate, corrupt_every=corrupt_every)
-        self.session = CaptureSession(directory, schema, tools, source,
-                                      dict(source="mock", synthetic=True, profile_sha256=profile.sha256))
+        meta = dict(source="Synthetic", synthetic=True, profile_sha256=profile.sha256)
+        if self.selection:
+            from .store import Store
+            original = Store(profile).path("captures", self.selection)
+            schema = original / "schema.json"
+            meta.update(json.loads((original / "metadata.json").read_text()))
+            meta.update(mode="Replay", replay_of=self.selection)
+            source = ReplaySource(original / "raw.bin", rate)
+        else:
+            source = MockSource(json.loads(Path(schema).read_text()), rate=rate, corrupt_every=corrupt_every)
+        self.session = CaptureSession(directory, schema, tools, source, meta)
+        self._own_capture(profile,directory)
         return self.session
 
     def start_rtt(self, profile, schema, tools, source, session_class, meta):
@@ -383,10 +391,16 @@ class Pipeline:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
         directory = profile.output("captures") / f"{stamp}_rtt"
         self.session = CaptureSession(directory, schema, tools, source,
-                                      meta | dict(source="rtt-tcp", synthetic=False,
+                                      meta | dict(source="Measured", transport="rtt-tcp", synthetic=False,
                                                   profile_sha256=profile.sha256, next_system_sequence=None),
                                       session_class=session_class)
+        self._own_capture(profile,directory)
         return self.session
+
+    def _own_capture(self,profile,directory):
+        from .store import Store
+        self.capture_store = Store(profile)
+        self.capture_store.mark_managed("captures",directory.name)
 
     def stop(self):
         if not self.session:
@@ -397,7 +411,10 @@ class Pipeline:
             return session.stop()
         finally:
             if not session.running and self.session is session:
+                if hasattr(self,"capture_store"):
+                    self.capture_store.mark_archive("captures",session.dir.name)
+                self.last = session.public()
                 self.session = None
 
     def public(self):
-        return self.session.public() if self.session else None
+        return self.session.public() if self.session else self.last

@@ -13,17 +13,23 @@ import asyncio
 import json
 import secrets
 import time
-from contextlib import asynccontextmanager
+import queue
+import threading
+from contextvars import ContextVar
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 
 from rosys import __version__
 from .control import ACTIONS, NOT_SAFETY, Controller
 from .pipeline import Pipeline
 from .profile import Profile, load_profile
+from .projects import Projects
+from . import deployment
 from .store import Store
 from .terminal import TerminalManager
 
@@ -31,20 +37,61 @@ API = "/api/v1"
 STATIC = Path(__file__).resolve().parent / "static"
 LAYOUT_MODEL = "rosys.layout/1"
 AI_READ_TOOLS = ("project", "experiments", "status", "memory_summary", "memory_lookup", "profile_stats")
+AI_TOOL_DETAILS = {
+    "project": ("当前工程、配置路径及文件检查", "无", "工程描述"),
+    "experiments": ("当前工程实验索引", "无", "实验列表"),
+    "status": ("工作台操作及采集状态", "无", "状态对象"),
+    "memory_summary": ("静态内存摘要", "name", "区域统计摘要"),
+    "memory_lookup": ("按地址反查静态内存对象", "name, address, space（可选）", "区域、Section 和符号"),
+    "profile_stats": ("动态性能函数统计", "name", "函数统计对象"),
+    "propose_action": ("提交人工审批提议", "action, reason", "提议记录"),
+}
+PROPOSAL_TTL_S = 600
+
+
+def expire_proposals(proposals, now):
+    for item in proposals.values():
+        if item["status"] == "pending" and now >= item["expires"]:
+            item.update(status="expired", error="已超过审批有效期")
+
+
+class ProjectState:
+    def __init__(self, profile, allow_hardware=False, backend=None):
+        self.profile = profile
+        self.pipeline = Pipeline()
+        self.controller = Controller(profile, self.pipeline, backend, allow_hardware)
+        self.store = Store(profile)
+        self.proposals = {}
+        self.motion_cache = {}
+        self.layout_path = profile.output("analysis").parent / "workbench_layout.json"
 
 
 class State:
-    def __init__(self, profile_path, allow_hardware=False, backend=None, detach_grace_s=30.0, shell=None):
-        self.profile = profile_path if isinstance(profile_path, Profile) else load_profile(profile_path)
-        self.pipeline = Pipeline()
-        self.controller = Controller(self.profile, self.pipeline, backend, allow_hardware)
-        self.store = Store(self.profile)
-        self.terminals = TerminalManager(self.profile.root, detach_grace_s, shell)
+    def __init__(self, profile_path, allow_hardware=False, backend=None, detach_grace_s=30.0, shell=None,
+                 projects_root=None):
+        profile = profile_path if isinstance(profile_path, Profile) else load_profile(profile_path)
+        self.active = ProjectState(profile, allow_hardware, backend)
+        self.contexts = {profile.path: self.active}
+        self.local = ContextVar("rosys_project", default=None)
+        self.selection_lock = threading.RLock()
+        self.registry = Projects(projects_root, profile)
+        self.terminals = TerminalManager(profile.root, detach_grace_s, shell)
         self.ui_token = secrets.token_urlsafe(24)
         self.ai_token = secrets.token_urlsafe(24)
-        self.proposals = {}
-        self.motion_cache = {}
-        self.layout_path = self.profile.output("analysis").parent / "workbench_layout.json"
+
+    def __getattr__(self, key):
+        return getattr(self.local.get() or self.active, key)
+
+    def activate(self, profile):
+        with self.selection_lock:
+            current = self.active
+            if current.controller.busy or current.pipeline.running:
+                raise RuntimeError("请等待当前工程任务结束并停止采集后切换")
+            previous = self.contexts.get(profile.path)
+            if previous is None or previous.profile.sha256 != profile.sha256:
+                self.contexts[profile.path] = ProjectState(profile)
+            self.active = self.contexts[profile.path]
+            return profile.public()
 
 
 def create_app(state: State, allowed_origins=()):
@@ -55,7 +102,8 @@ def create_app(state: State, allowed_origins=()):
         finally:
             # Closing the server must cancel operations and wait for every owned child and capture.
             try:
-                await asyncio.to_thread(state.controller.shutdown)
+                for context in state.contexts.values():
+                    await asyncio.to_thread(context.controller.shutdown)
             finally:
                 state.terminals.shutdown()
 
@@ -65,7 +113,15 @@ def create_app(state: State, allowed_origins=()):
 
     @app.middleware("http")
     async def security_headers(request, call_next):
-        response = await call_next(request)
+        context = state.active
+        key = state.local.set(context)
+        try:
+            requested = request.headers.get("X-ROSys-Project")
+            if requested and requested != context.profile.sha256 and request.url.path not in {API + "/projects/activate", API + "/project", API + "/projects"}:
+                return JSONResponse({"error": "工程已切换，请刷新项目上下文"}, status_code=409)
+            response = await call_next(request)
+        finally:
+            state.local.reset(key)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
@@ -137,7 +193,10 @@ def create_app(state: State, allowed_origins=()):
     @app.post(API + "/actions/{action}")
     async def act(action: str, request: Request, r=Depends(ui_only)):
         body = await request.json() if await request.body() else {}
-        op = state.controller.submit(action, body.get("confirm"))
+        with state.selection_lock:
+            if state.controller is not state.active.controller:
+                raise RuntimeError("工程已切换，需重新确认操作")
+            op = state.controller.submit(action, body.get("confirm"))
         return dict(op.public(), note=NOT_SAFETY if action.startswith("capture") else None)
 
     @app.get(API + "/operations/{op_id}")
@@ -158,6 +217,10 @@ def create_app(state: State, allowed_origins=()):
     @app.get(API + "/ai/tools")
     def ai_tools(r=Depends(role)):
         return dict(model="rosys.ai/1", read=list(AI_READ_TOOLS), propose=sorted(ACTIONS),
+                    transport="stdio", project=state.profile.data["name"], token_configured=bool(state.ai_token),
+                    tools=[dict(name=name, summary=fields[0], args=fields[1], returns=fields[2],
+                                permission="proposal" if name=="propose_action" else "read")
+                           for name,fields in AI_TOOL_DETAILS.items()],
                     policy="提议只进入待确认队列；只有工作台界面中的人工确认才会执行。")
 
     @app.post(API + "/ai/query")
@@ -174,75 +237,344 @@ def create_app(state: State, allowed_origins=()):
         action = body.get("action")
         if action not in ACTIONS:
             raise HTTPException(400, f"未知动作 {action!r}")
-        pid = secrets.token_hex(6)
-        state.proposals[pid] = dict(id=pid, action=action, reason=str(body.get("reason", ""))[:500], by=r,
-                                    created=time.time(), status="pending")
-        return state.proposals[pid]
+        with state.selection_lock:
+            if state.profile is not state.active.profile:
+                raise RuntimeError("工程已切换")
+            now = time.time()
+            reason = str(body.get("reason", "")).strip()[:500]
+            expire_proposals(state.proposals, now)
+            for existing in state.proposals.values():
+                if existing["status"]=="pending" and (existing["action"],existing["reason"],existing["by"])==(action,reason,r):
+                    return existing
+            pid = secrets.token_hex(6)
+            state.proposals[pid] = dict(id=pid, action=action, reason=reason, by=r, project=state.profile.data["name"],
+                                        created=now, expires=now+PROPOSAL_TTL_S, status="pending")
+            return state.proposals[pid]
 
     @app.get(API + "/ai/proposals")
     def proposals(r=Depends(role)):
-        return list(state.proposals.values())
+        with state.selection_lock:
+            expire_proposals(state.proposals, time.time())
+            operations={o["id"]:o for o in state.controller.status()["operations"]}
+            return [dict(p, result=operations.get(p.get("operation"))) for p in state.proposals.values()]
 
     @app.post(API + "/ai/proposals/{pid}/{decision}")
     def decide(pid: str, decision: str, r=Depends(ui_only)):
-        p = state.proposals.get(pid)
-        if not p or p["status"] != "pending" or decision not in ("approve", "reject"):
-            raise HTTPException(400, "提议不存在、已处理或决定无效")
-        p["status"] = decision + "d"
-        if decision == "reject":
+        with state.selection_lock:
+            expire_proposals(state.proposals, time.time())
+            p = state.proposals.get(pid)
+            if not p or p["status"] != "pending" or decision not in ("approve", "reject"):
+                raise HTTPException(400, "提议不存在、已处理或决定无效")
+            if decision == "reject":
+                p["status"] = "rejected"
+                return p
+            if state.controller is not state.active.controller:
+                raise RuntimeError("工程已切换，需重新确认操作")
+            c = state.controller.request_confirmation(p["action"])
+            op = state.controller.submit(p["action"], c["token"])
+            p.update(status="approved", operation=op.id)
             return p
-        c = state.controller.request_confirmation(p["action"])
-        op = state.controller.submit(p["action"], c["token"])
-        p["operation"] = op.id
-        return p
+
+    @app.get(API + "/projects")
+    def projects(r=Depends(role)):
+        return dict(projects=state.registry.list(), active=str(state.profile.path),
+                    scope=str(state.registry.root) if state.registry.root else None)
+
+    @app.post(API + "/projects/activate")
+    def select_project(body: dict, r=Depends(ui_only)):
+        return state.activate(state.registry.load(body.get("id")))
+
+    @app.get(API + "/project/directories")
+    def directories(path: str | None = None, r=Depends(ui_only)):
+        return state.registry.browse(path)
+
+    @app.get(API + "/project/scan-directory")
+    def scan_directory(path: str, r=Depends(ui_only)):
+        return deployment.scan(state.registry.directory(path))
+
+    @app.post(API + "/project/register")
+    def register_directory(body: dict, r=Depends(ui_only)):
+        with state.selection_lock:
+            return state.registry.register(body.get("path"),body.get("label"))
+
+    @app.post(API + "/projects/{key}")
+    def put_project(key: str, body: dict, r=Depends(ui_only)):
+        mode = body.get("operation")
+        if mode not in ("create", "edit", "import", "fixture"):
+            raise ValueError("未知工程操作")
+        with state.selection_lock:
+            folder = state.registry.load(key).root if mode=="edit" else state.registry.path(key)
+            active = state.active
+            if active.profile.root == folder and (active.controller.busy or active.pipeline.running):
+                raise RuntimeError("工程操作正在运行")
+            result = state.registry.save(key, body.get("settings", {}), mode)
+            if folder == active.profile.root:
+                state.activate(state.registry.load(key))
+            return result
+
+    @app.delete(API + "/projects/{key}")
+    def remove_project(key: str, r=Depends(ui_only)):
+        with state.selection_lock:
+            if state.registry.load(key).path == state.active.profile.path:
+                raise RuntimeError("请先切换到另一个工程")
+            state.registry.remove(key)
+        return dict(removed=True)
+
+    @app.post(API + "/open-directory")
+    def open_directory(body: dict, r=Depends(ui_only)):
+        import os
+        import subprocess
+        path = state.profile.root if body.get("kind") is None else state.store.path(body["kind"], body.get("name"))
+        if not path.is_dir():
+            raise FileNotFoundError(path)
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            raise ValueError(f"当前后端没有桌面会话。目录：{path}")
+        subprocess.Popen(["xdg-open", str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        return dict(path=str(path))
+
+    @app.get(API + "/project/scan")
+    def scan_project(r=Depends(ui_only)):
+        return deployment.scan(state.profile.root)
+
+    def deployment_root():
+        root = state.profile.root
+        scope = state.registry.root
+        protected=(Path.home()/"Projects/ROSys",Path.home()/"Projects/ELECT/my_project/dog_monster/dog_test")
+        if any(root.is_relative_to(path.resolve()) for path in protected):
+            raise PermissionError("正式工程只读取参考")
+        if scope is None or root.parent != scope or root == state.registry.primary.root:
+            raise PermissionError("写入接入仅允许注册范围内的独立工程")
+        if state.controller.busy or state.pipeline.running:
+            raise RuntimeError("工程操作正在运行")
+        return root
+
+    @app.get(API + "/deployment/preview")
+    def deployment_preview(modules: str = "o01,o04", r=Depends(ui_only)):
+        return deployment.plan(deployment_root(),modules.split(","))[0]
+
+    @app.post(API + "/deployment/{action}")
+    def deployment_change(action: str, body: dict, r=Depends(ui_only)):
+        with state.selection_lock:
+            if state.profile is not state.active.profile:
+                raise RuntimeError("工程已切换")
+            root = deployment_root()
+            if body.get("confirmed") is not True:
+                raise PermissionError("需要界面明确确认")
+            if action == "apply":
+                return deployment.apply(root, body.get("plan_id"),body.get("modules",("o01","o04")))
+            if action == "rollback":
+                return deployment.rollback(root)
+            if action == "verify":
+                return deployment.combinations(root)
+            raise ValueError("未知部署操作")
 
     # ---- data ----
     @app.post(API + "/memory/analyze")
-    def memory_analyze(r=Depends(ui_only)):
+    def memory_analyze(body: dict | None = None, r=Depends(ui_only)):
         from datetime import datetime, timezone
         from rosys.memory import analyze, write_report
-        report = analyze(_o02_config_file(state.profile))
+        profile = state.profile
+        if body and body.get("elf") and body.get("map"):
+            def local(key):
+                if not body.get(key):
+                    return None
+                path = (profile.root / body[key]).resolve()
+                if not path.is_relative_to(profile.root) or not path.is_file():
+                    raise ValueError(f"{key} 须为工程范围内普通文件")
+                return path
+            report = analyze(elf=local("elf"), map_path=local("map"), chip=local("chip") or profile.resolve("chip"), root=profile.root)
+        else:
+            with _o02_config_file(profile) as config:
+                report = analyze(config)
         out = state.profile.output("memory_reports") / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
         write_report(report, out)
+        state.store.mark_managed("memory_reports",out.name)
         return dict(name=out.name, complete=report["complete"])
 
     @app.get(API + "/memory/{name}")
     def memory(name: str, r=Depends(role)):
-        return FileResponse(state.store.path("memory_reports", name) / "memory.json", media_type="application/json")
+        return FileResponse(state.store.artifact("memory_reports", name, "memory.json"), media_type="application/json")
+
+    def model_override(alternate):
+        return state.layout_path.parent / ("rigid-model.json" if alternate else "project-model.json")
+
+    def model_path(alternate):
+        override=model_override(alternate)
+        if override.is_file():
+            return override
+        configured=state.profile.resolve("motion","alternate" if alternate else "robot")
+        if alternate and configured is None:
+            return Path(__file__).resolve().parents[1]/"assets/robots/rigid.json"
+        return configured
+
+    @app.get(API + "/motion/config")
+    def motion_config(alternate: bool=False, r=Depends(role)):
+        from rosys.motion.robot import DEFAULT_ROBOT
+        path=model_path(alternate)
+        return json.loads((path or DEFAULT_ROBOT).read_text())
+
+    @app.put(API + "/motion/config")
+    def save_motion_config(body: dict, alternate: bool=False, r=Depends(ui_only)):
+        import tempfile
+        from rosys.motion.trace import Renderer
+        raw=json.dumps(body,ensure_ascii=False,allow_nan=False)
+        if len(raw.encode())>1024*1024:
+            raise ValueError("模型配置不能超过 1 MiB")
+        with state.selection_lock:
+            require_idle()
+            path=model_override(alternate)
+            path.parent.mkdir(parents=True,exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=path.parent,suffix=".json",delete=False) as file:
+                file.write(raw)
+            candidate=Path(file.name)
+            try:
+                renderer=Renderer(candidate)
+                candidate.replace(path)
+            finally:
+                candidate.unlink(missing_ok=True)
+            state.motion_cache.clear()
+            return dict(robot=renderer.robot,scene=renderer.scene)
+
+    @app.get(API + "/motion/scene")
+    def motion_scene(alternate: bool = False, r=Depends(role)):
+        from rosys.motion.trace import Renderer
+        renderer = Renderer(model_path(alternate))
+        return dict(scene=renderer.scene, robot=renderer.robot,groups=sorted(renderer.groups),mapping=renderer.rigid)
 
     @app.get(API + "/motion/{name}")
-    def motion(name: str, r=Depends(role)):
+    def motion(name: str, alternate: bool = False, r=Depends(role)):
         from rosys.motion.trace import build_trace, dumps
         path = state.store.path("captures", name)
-        key = (name, max(p.stat().st_mtime_ns for p in path.rglob("*") if p.is_file()))
+        key = (name, alternate, max((p.stat().st_mtime_ns for p in path.rglob("*") if p.is_file()), default=0))
         if key not in state.motion_cache:
-            robot = state.profile.resolve("motion", "robot")
-            state.motion_cache = {key: dumps(build_trace(path, robot))}
+            robot = model_path(alternate)
+            state.motion_cache.clear()
+            state.motion_cache[key] = dumps(build_trace(path, robot))
         return JSONResponse(content=json.loads(state.motion_cache[key]))
 
     @app.get(API + "/analysis/{name}/profile")
     def profile_report(name: str, r=Depends(role)):
-        return FileResponse(state.store.path("analysis", name) / "profile.json", media_type="application/json")
+        return FileResponse(state.store.artifact("analysis", name, "profile.json"), media_type="application/json")
+
+    @app.get(API + "/analysis/{name}/perfetto")
+    def performance_trace(name: str, r=Depends(role)):
+        from rosys.profiler.perfetto import export
+        profile=json.loads(state.store.artifact("analysis", name, "profile.json").read_text())
+        return JSONResponse(export(profile))
+
+    @app.get(API + "/artifacts/{kind}/{name}/{rel:path}")
+    def artifact(kind: str, name: str, rel: str, r=Depends(ui_only)):
+        path = state.store.artifact(kind, name, rel)
+        return FileResponse(path, media_type="application/octet-stream", filename=path.name,
+                            headers={"Content-Security-Policy": "sandbox; default-src 'none'"})
+
+    @app.get(API + "/telemetry/catalog")
+    def telemetry_schema(name: str | None = None, r=Depends(role)):
+        from .telemetry import catalog
+        path = state.store.path("captures", name) if name else state.profile.resolve("telemetry", "schema")
+        return catalog(path) if path else []
+
+    @app.get(API + "/telemetry/{name}/series")
+    def telemetry_series(name: str, fields: str, start: int | None = None, end: int | None = None, relative: bool = False, r=Depends(role)):
+        from .telemetry import series
+        selected = fields.split(",") if fields else []
+        if len(selected) > 384:
+            raise ValueError("每次最多选择 384 个信号")
+        return series(state.store.path("captures", name), selected, start, end, relative=relative)
+
+    @app.get(API + "/telemetry/{name}/report")
+    def telemetry_report(name: str, r=Depends(role)):
+        from .telemetry import report_data
+        directory = state.store.path("captures", name)
+        meta = json.loads(state.store.artifact("captures",name,"metadata.json").read_text())
+        return report_data(directory,meta)
+
+    @app.post(API + "/telemetry/select")
+    def telemetry_select(body: dict, r=Depends(ui_only)):
+        with state.selection_lock:
+            if state.controller is not state.active.controller or state.controller.busy or state.pipeline.running:
+                raise RuntimeError("工程已切换或采集正在进行")
+            name = body.get("name")
+            if name:
+                state.store.artifact("captures", name, "raw.bin")
+            state.pipeline.selection = name
+        return dict(selected=name)
+
+    def reprocess(directory, make_archive=True):
+        from .pipeline import load_o01_protocol, load_o01_session
+        from .telemetry import finalize
+        tools = state.profile.resolve("telemetry", "tools")
+        if not tools:
+            raise ValueError("工程须配置 telemetry.tools")
+        meta = json.loads((directory / "metadata.json").read_text())
+        schema = json.loads((directory / "schema.json").read_text())
+        if meta.get("import_format") == "dog_test-telemetry-v1" or meta.get("transport") == "rtt-tcp":
+            session = load_o01_session(tools)
+            decoder = lambda: session(schema, meta)
+        else:
+            protocol = load_o01_protocol(tools)
+            decoder = lambda: protocol.SchemaDecoder(schema)
+        return finalize(directory, meta, decoder, make_archive=make_archive)
+
+    @app.post(API + "/telemetry/{name}/reanalyze")
+    def telemetry_reanalyze(name: str, r=Depends(ui_only)):
+        with state.selection_lock:
+            if state.controller is not state.active.controller or state.pipeline.running:
+                raise RuntimeError("工程已切换或采集正在进行")
+            result=reprocess(state.store.path("captures", name))
+            state.store.mark_archive("captures",name)
+            return result
+
+    @app.post(API + "/experiments/rename")
+    def experiment_rename(body: dict, r=Depends(ui_only)):
+        with state.selection_lock:
+            require_idle()
+            return state.store.rename(body.get("kind"),body.get("name"),body.get("label"))
+
+    def require_idle():
+        if state.controller is not state.active.controller or state.controller.busy or state.pipeline.running:
+            raise RuntimeError("工程已切换或任务正在进行")
+
+    @app.post(API + "/experiments/remove")
+    def experiment_remove(body: dict, r=Depends(ui_only)):
+        with state.selection_lock:
+            require_idle()
+            mode=body.get("mode")
+            if mode not in ("hide","delete") or body.get("confirmed") is not True:
+                raise ValueError("需要确认移除方式")
+            items=body.get("items")
+            result=state.store.remove(items,delete=mode=="delete")
+            if any(item["kind"]=="captures" and item["name"]==state.pipeline.selection for item in items):
+                state.pipeline.selection=None
+            return result
 
     @app.get(API + "/export/{kind}/{name}")
     def export(kind: str, name: str, r=Depends(ui_only)):
         path = state.store.export(kind, name)
-        return FileResponse(path, media_type="application/zip", filename=path.name)
+        def cleanup():
+            path.unlink(missing_ok=True)
+            path.parent.rmdir()
+        return FileResponse(path, media_type="application/zip", filename=path.name, background=BackgroundTask(cleanup))
 
     @app.post(API + "/import")
     async def import_zip(file: UploadFile = File(...), r=Depends(ui_only)):
         import tempfile
-        with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
-            size = 0
-            while chunk := await file.read(1 << 20):
-                size += len(chunk)
-                if size > 2 * 1024 ** 3:
-                    raise HTTPException(413, "文件过大")
-                tmp.write(chunk)
-        try:
-            return state.store.import_zip(tmp.name)
-        finally:
-            Path(tmp.name).unlink(missing_ok=True)
+        with tempfile.TemporaryDirectory(prefix="rosys-upload-") as directory:
+            filename = Path(file.filename or "capture.zip").name
+            target = Path(directory) / (filename if filename not in ("", ".", "..") else "capture.zip")
+            with target.open("xb") as tmp:
+                size = 0
+                while chunk := await file.read(1 << 20):
+                    size += len(chunk)
+                    if size > 2 * 1024 ** 3:
+                        raise HTTPException(413, "文件过大")
+                    tmp.write(chunk)
+            def prepare(directory):
+                if not state.profile.resolve("telemetry", "tools"):
+                    return
+                reprocess(directory, make_archive=False)
+            return await asyncio.to_thread(state.store.import_zip, target, prepare_legacy=prepare)
 
     @app.get(API + "/layout")
     def get_layout(r=Depends(role)):
@@ -271,12 +603,13 @@ def create_app(state: State, allowed_origins=()):
     async def new_terminal(request: Request, r=Depends(ui_only)):
         body = await request.json() if await request.body() else {}
         cwd = body.get("cwd")
-        s = state.terminals.create(state.profile.root / cwd if cwd else None, body.get("cols", 100), body.get("rows", 30))
+        s = state.terminals.create(state.profile.root / cwd if cwd else None, body.get("cols", 100),
+                                   body.get("rows", 30), root=state.profile.root, persistent=body.get("persistent") is True)
         return s.public()
 
     @app.get(API + "/terminals")
     def list_terminals(r=Depends(ui_only)):
-        return [s.public() for s in state.terminals.sessions.values()]
+        return [s.public() for s in list(state.terminals.sessions.values())]
 
     @app.delete(API + "/terminals/{sid}")
     def close_terminal(sid: str, r=Depends(ui_only)):
@@ -293,12 +626,20 @@ def create_app(state: State, allowed_origins=()):
             await ws.close(code=4404)
             return
         await ws.accept()
-        s.detached_since = None
+        s.attach()
         loop = asyncio.get_running_loop()
 
         async def pump():
+            cursor = 0
             while True:
-                data = await loop.run_in_executor(None, s.read, 0.1)
+                if s.persistent:
+                    data, cursor = s.history(cursor)
+                    if not data and not s.alive():
+                        data = None
+                    if data == b"":
+                        await asyncio.sleep(.04)
+                else:
+                    data = await loop.run_in_executor(None, s.read, 0.1)
                 if data is None:
                     await ws.send_text(json.dumps(dict(type="exit", code=s.exit_code if not s.alive() else None)))
                     return
@@ -311,18 +652,18 @@ def create_app(state: State, allowed_origins=()):
                 if msg["type"] == "websocket.disconnect":
                     break
                 if msg.get("bytes"):
-                    s.write(msg["bytes"])
+                    await asyncio.to_thread(s.write, msg["bytes"][:65536])
                 elif msg.get("text"):
                     ctl = json.loads(msg["text"])
                     if ctl.get("type") == "resize":
                         s.resize(ctl["cols"], ctl["rows"])
                     elif ctl.get("type") == "input":
-                        s.write(ctl["data"].encode())
+                        await asyncio.to_thread(s.write, ctl["data"].encode()[:65536])
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:
             reader.cancel()
-            s.detached_since = time.time()
+            s.detach()
 
     # ---- live telemetry ----
     @app.websocket(API + "/live")
@@ -332,11 +673,28 @@ def create_app(state: State, allowed_origins=()):
             return
         await ws.accept()
         session = state.pipeline.session
-        if session is None:
-            await ws.send_text(json.dumps(dict(type="idle")))
+        if session is None or not session.running:
+            status = state.pipeline.public()
+            await ws.send_text(json.dumps(dict(type="end" if status else "idle", capture=status)))
             await ws.close()
             return
-        sub = session.subscribe(int(ws.query_params.get("queue", 512)))
+        try:
+            capacity = int(ws.query_params.get("queue", 512))
+        except ValueError:
+            await ws.close(code=4400)
+            return
+        renderer = motion_state = None
+        if ws.query_params.get("motion") == "1":
+            from rosys.motion.state import live_source
+            from rosys.motion.trace import Renderer
+            motion_state = live_source({g["name"]:g.get("hz") for g in session.schema["groups"]})
+            try:
+                renderer = Renderer(model_path(ws.query_params.get("alternate") == "1"))
+            except (ValueError, OSError) as exc:
+                await ws.send_text(json.dumps(dict(type="error", message=str(exc))))
+                await ws.close(code=4400)
+                return
+        sub = session.subscribe(capacity)
         try:
             while session.running or not sub.q.empty():
                 batch = []
@@ -344,11 +702,26 @@ def create_app(state: State, allowed_origins=()):
                 while time.monotonic() < deadline and len(batch) < 200:
                     try:
                         batch.append(sub.q.get_nowait())
-                    except Exception:
+                    except queue.Empty:
                         await asyncio.sleep(0.01)
                 if batch:
-                    await ws.send_text(json.dumps(dict(type="frames", frames=batch, dropped=sub.dropped), allow_nan=False))
-            await ws.send_text(json.dumps(dict(type="end", dropped=sub.dropped)))
+                    message = dict(type="frames", frames=batch, dropped=sub.dropped, source=session.meta.get("source"))
+                    if motion_state is not None:
+                        # Capture order is stable; the latest valid timestamp uses the same zero-order hold as replay.
+                        stamps = set()
+                        for frame in batch:
+                            stamp, group = frame["t_us"], frame["group"]
+                            if stamp is None:
+                                continue
+                            try:
+                                motion_state.push(group, stamp, frame["fields"])
+                            except ValueError:
+                                continue
+                            if group in renderer.groups:
+                                stamps.add(stamp)
+                        message["poses"] = [dict(t=t, **renderer.sample(motion_state,t)) for t in sorted(stamps)]
+                    await ws.send_text(json.dumps(message, allow_nan=False))
+            await ws.send_text(json.dumps(dict(type="end", dropped=sub.dropped, capture=session.public())))
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:
@@ -359,12 +732,14 @@ def create_app(state: State, allowed_origins=()):
     return app
 
 
+@contextmanager
 def _o02_config_file(profile):
-    """Materialise the O02 view of the profile (absolute paths) next to the analysis outputs."""
-    path = profile.output("analysis").parent / "o02_config.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(profile.o02_config(), ensure_ascii=False, indent=2))
-    return path
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="rosys-o02-") as directory:
+        path = Path(directory) / "o02_config.json"
+        path.write_text(json.dumps(profile.o02_config(), ensure_ascii=False, indent=2))
+        yield path
+
 
 
 def _read_tool(state, tool, args):

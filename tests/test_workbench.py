@@ -557,7 +557,7 @@ class RealBackendTests(Base):
                 self.assertEqual(op.state, "failed", (params, op.error))
                 self.assertIn("mismatch", op.error)
             self.assertFalse(state.pipeline.running)
-        captures = list(self.profile.output("captures").iterdir())
+        captures = [path for path in self.profile.output("captures").iterdir() if path.is_dir()]
         self.assertEqual(len(captures), 2)
         for cap in captures:
             m = json.loads((cap / "metadata.json").read_text())

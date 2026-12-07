@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PYTHONDONTWRITEBYTECODE=1
+if [[ -z "${ROSYS_V2_PYTHON:-}" ]]; then
+  bash scripts/setup-v2
+fi
+python="${ROSYS_V2_PYTHON:-$PWD/.venv-v2/bin/python}"
+scope="${ROSYS_V2_PROJECTS:-$PWD/workbench_data/v2}"
+port="${ROSYS_V2_PORT:-8769}"
+if [[ "${1:-}" == --new ]]; then
+  mkdir -p "$scope"
+  scope=$(mktemp -d "$scope/acceptance.XXXXXX")
+  shift
+fi
+if (( $# )); then
+  printf '%s\n' '用法: bash scripts/start-v2 [--new]' >&2
+  exit 2
+fi
+"$python" -m rosys.workbench.demo "$scope"
+exec "$python" -m rosys workbench serve --project "$scope/ROSys_Demo/rosys.project.json" --projects-root "$scope" --port "$port"

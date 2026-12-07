@@ -4,10 +4,14 @@ Usage: .venv/bin/python -m tests.perfetto_check trace.perfetto.json profile.json
 Fails if any import/parse error stat is non-zero or the slice count differs from the complete calls.
 """
 import json
+import os
 import sys
 from pathlib import Path
 
-BIN = Path(__file__).resolve().parents[1] / ".tools/perfetto/trace_processor_shell"
+ROOT = Path(__file__).resolve().parents[1]
+BIN = Path(os.environ.get("ROSYS_V2_PERFETTO", str(ROOT / "vendor/perfetto/trace_processor_shell")))
+if not BIN.is_file() and "ROSYS_V2_PERFETTO" not in os.environ:
+    BIN = ROOT / ".tools/perfetto/trace_processor_shell"
 
 
 def check(trace_path, profile_path):

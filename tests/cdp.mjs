@@ -9,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 export async function withChrome(fn, {timeoutMs = 120000, offline = true} = {}) {
   const profile = await mkdtemp(join(tmpdir(), 'rosys-chrome-'))
   const chrome = spawn(process.env.CHROME_BIN || 'google-chrome', [
-    '--headless=new', '--disable-gpu', '--disable-background-networking', '--disable-extensions', '--no-first-run',
+    '--headless=new', '--disable-gpu', '--enable-unsafe-swiftshader', '--disable-background-networking', '--disable-extensions', '--no-first-run',
     '--disable-component-update', '--disable-sync', '--no-default-browser-check',
     '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', '--user-data-dir=' + profile, 'about:blank',
   ], {stdio: 'ignore'})

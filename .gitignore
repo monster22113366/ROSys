@@ -17,3 +17,57 @@ evidence/
 /.tools
 /node_modules
 /snapshots
+
+/.venv-v2/
+/ROSys_V2_Offline_Delivery.zip
+/.npm-v2-cache/
+
+/ROSys_V2.1_Independent_Audit.zip
+
+# ===== ROSys local environment =====
+.venv/
+.venv-*/
+.tools/
+node_modules/
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# ===== Build artifacts =====
+build/
+build-*/
+dist/
+*.o
+*.obj
+*.elf
+*.map
+
+# ===== ROSys runtime data =====
+/workbench_data/
+
+# ===== Test artifacts =====
+coverage/
+.coverage
+playwright-report/
+test-results/
+
+# ===== Delivery archives =====
+ROSys_*.zip
+
+# ===== Local credentials =====
+.env
+.env.*
+!.env.example
+!.env.template
+
+# ===== Temporary files =====
+*.log
+*.tmp
+*.swp
+*.bak
+.DS_Store

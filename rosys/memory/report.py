@@ -65,8 +65,9 @@ def _resolve_target(report, out):
     if given.is_symlink():
         raise FileExistsError(f"输出路径是符号链接，拒绝写入: {given}")
     target = given.resolve()
-    if target.is_relative_to(root) and (not target.is_relative_to(report_root) or target == report_root):
-        raise ValueError("被观测工程内的输出须位于 memory_reports 的子目录")
+    allowed = (report_root, root / "rosys_data" / "memory_reports")
+    if target.is_relative_to(root) and not any(target != base and target.is_relative_to(base) for base in allowed):
+        raise ValueError("被观测工程内的输出须位于 memory_reports 或 rosys_data/memory_reports 的子目录")
     return target
 
 

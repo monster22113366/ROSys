@@ -19,6 +19,7 @@ def decode(data):
     packets, records = [], []
     pos = 0
     last_seq = None
+    damaged = False
     while True:
         found = data.find(MAGIC, pos)
         if found < 0:
@@ -33,14 +34,18 @@ def decode(data):
         end = pos + HEAD.size + count * REC.size + 2
         if ver != 1 or count == 0:
             errors["bad_header"] += 1
+            damaged = True
             pos += 1
             continue
         if end > len(data):
             errors["truncated"] += 1
-            break
+            damaged = True
+            pos += 1
+            continue
         crc, = struct.unpack_from("<H", data, end - 2)
         if binascii.crc_hqx(data[pos + 4:end - 2], 0xFFFF) != crc:
             errors["crc"] += 1
+            damaged = True
             pos += 1
             continue
         step = (seq - last_seq) & 0xFFFFFFFF if last_seq is not None else 1
@@ -54,10 +59,11 @@ def decode(data):
         for i in range(count):
             cycles, zone, typ, arg = REC.unpack_from(data, pos + HEAD.size + i * REC.size)
             r = dict(cycles=cycles, zone=zone, type=EV.get(typ, f"unknown{typ}"), arg=arg, packet=seq)
-            if i == 0 and discontinuity:
+            if i == 0 and (discontinuity or damaged):
                 r["discontinuity_before"] = True
             records.append(r)
             if typ not in EV:
                 errors["unknown_record"] += 1
         pos = end
+        damaged = False
     return dict(packets=packets, records=records, errors=dict(errors))

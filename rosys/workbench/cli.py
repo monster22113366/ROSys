@@ -8,6 +8,7 @@ def register(top):
     serve = wb.add_parser("serve", help="启动本地工作台服务")
     serve.add_argument("--project", required=True)
     serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--projects-root", help="注册工程的受控父目录")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--unsafe-bind", action="store_true", help="允许非回环地址（不推荐）")
     serve.add_argument("--allow-hardware", action="store_true", help="允许已明确配置的真实 OpenOCD 后端（仅回环，仍需逐项确认）")
@@ -38,7 +39,7 @@ def run(a):
         raise PermissionError("真实后端只允许回环绑定，不能用 --unsafe-bind 覆盖")
     import uvicorn
     from .server import State, create_app
-    state = State(profile, allow_hardware=a.allow_hardware)
+    state = State(profile, allow_hardware=a.allow_hardware, projects_root=a.projects_root)
     app = create_app(state)
     url_host = f"[{address}]" if address.version == 6 else str(address)
     print(f"ROSys 工作台: http://{url_host}:{a.port}/#token={state.ui_token}", flush=True)

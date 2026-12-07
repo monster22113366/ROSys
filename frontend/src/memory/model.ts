@@ -99,9 +99,11 @@ export function compatibility(a:Report,b:Report){
   const notes:string[]=[]
   if(a.chip!==b.chip)notes.push(`芯片不同（${a.chip} → ${b.chip}），区域差值仅供参考`)
   if(!same(a.confirmed_partition,b.confirmed_partition))notes.push('已确认共享划分不同，容量与可用量口径不同')
+  const ldA=a.metadata?.inputs?.ld?.sha256,ldB=b.metadata?.inputs?.ld?.sha256
+  if(ldA!==ldB)notes.push(ldA&&ldB?'链接脚本指纹不同，核对容量与归属口径':'有一侧缺少链接脚本身份')
   if(!a.complete)notes.push('基线报告统计不完整')
   if(!b.complete)notes.push('当前报告统计不完整')
-  return {comparable:a.chip===b.chip&&same(a.confirmed_partition,b.confirmed_partition),notes}
+  return {comparable:a.chip===b.chip&&same(a.confirmed_partition,b.confirmed_partition)&&(!ldA||!ldB||ldA===ldB),notes}
 }
 
 export function partsOf(r:Report,section:Section):Part[]{return r.contributions.filter(p=>p.section_id===section.id)}

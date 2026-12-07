@@ -73,7 +73,7 @@ class _Group:
         if self.live:
             self.t, self.rows = deque(maxlen=capacity), deque(maxlen=capacity)
         else:
-            keep = ~np.isnan(t)
+            keep = np.isfinite(t)
             order = np.argsort(t[keep], kind="stable")
             self.t = t[keep][order]
             self.values = {k: v[keep][order] for k, v in values.items()}
@@ -81,6 +81,8 @@ class _Group:
     def push(self, t, row):
         if not self.live:
             raise TypeError("回放数据只读")
+        if not np.isfinite(t):
+            raise ValueError(f"{self.name}: 时间必须有限")
         if self.t and t < self.t[-1]:
             raise ValueError(f"{self.name}: 时间倒退 {t} < {self.t[-1]}")
         if self.name == "motor_shs" and not self.modern_rotor:
@@ -105,6 +107,30 @@ class StateSource:
 
     def __init__(self, groups):
         self.groups = groups
+
+    def mapped_values(self, t, mapping, fields):
+        group = self.groups.get(mapping["source_group"])
+        if group is None:
+            return None,"missing"
+        row,age = group.at(t)
+        if row is None:
+            return None,"missing"
+        if age > group.limit:
+            return None,"stale"
+        flag=mapping.get("valid")
+        if flag and row.get(flag)!=1:
+            return None,"unknown:invalid"
+        values=tuple(row.get(field) for field in fields)
+        if any(v is None or not np.isfinite(v) for v in values):
+            return None,"unknown:non-finite"
+        return tuple(float(value) for value in values),"measured"
+
+    def mapped_attitude(self, t, mapping):
+        values,status=self.mapped_values(t,mapping,(mapping["roll"],mapping["pitch"]))
+        if values is None:
+            return None,status
+        factor=np.pi/180 if mapping.get("unit")=="deg" else 1
+        return tuple(v*factor for v in values),status
 
     def sample(self, t):
         state = MotionState(t=t, legs={}, attitude=None, notes=[])
@@ -153,8 +179,10 @@ class StateSource:
         elif imu.get("ok") != 1:
             state["attitude_status"] = "unknown:imu-not-ok"
         else:
-            state["attitude_status"] = "measured"
-            state["attitude"] = (imu["roll"], imu["pitch"])
+            att = (imu.get("roll"), imu.get("pitch"))
+            valid = all(value is not None and np.isfinite(value) for value in att)
+            state["attitude_status"] = "measured" if valid else "unknown:non-finite"
+            state["attitude"] = att if valid else None
         state["imu_age_us"] = imu_age
         state["root"] = "schematic"          # position and yaw are never measured
         return state
@@ -162,12 +190,12 @@ class StateSource:
 
 def replay_source(capture):
     groups = {name: _Group(name, s.hz, s.t, s.values) for name, s in capture["groups"].items()
-              if name in ("legs", "imu", "motor_shs")}
+              }
     return StateSource(groups)
 
 
 def live_source(hz, capacity=4096):
     """Live variant: push(group, t_us, row) as frames arrive; sample() is identical to replay."""
-    src = StateSource({name: _Group(name, hz.get(name), capacity=capacity) for name in ("legs", "imu", "motor_shs")})
+    src = StateSource({name: _Group(name, rate, capacity=capacity) for name,rate in hz.items()})
     src.push = lambda group, t, row: src.groups[group].push(t, row) if group in src.groups else None
     return src

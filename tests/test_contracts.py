@@ -29,7 +29,8 @@ class Contracts(unittest.TestCase):
     def test_o05_profile_drives_o02_identically_to_cli_config(self):
         from tests.test_workbench import make_profile
         prof = load_profile(make_profile(self.dir))
-        via_profile = analyze(_o02_config_file(prof))
+        with _o02_config_file(prof) as config:
+            via_profile = analyze(config)
         via_config = analyze(REPO / "configs/dog_test.snapshot.json")
         for key in ("regions", "sections", "modules", "identity"):
             self.assertEqual(via_profile[key], via_config[key], key)

@@ -1,5 +1,8 @@
 """O02 orchestration: read inputs once, reconcile ELF/MAP, attribute bytes, account capacity."""
 import json
+import re
+import shutil
+import subprocess
 from datetime import datetime, timezone
 
 from rosys import MODEL_VERSION, __version__
@@ -21,6 +24,21 @@ class Diagnostics(list):
 
     def messages(self):
         return [d["message"] for d in self if d["level"] in ("warning", "error")]
+
+
+def demangle_symbols(symbols):
+    names = sorted({row["name"] for row in symbols if re.fullmatch(r"_Z[A-Za-z0-9_.]+",row["name"])})
+    program = shutil.which("arm-none-eabi-c++filt") or shutil.which("c++filt")
+    if not names or not program:
+        return
+    result = subprocess.run([program,"--format=gnu-v3"],input="\n".join(names)+"\n", text=True,
+                            capture_output=True, check=False, timeout=20)
+    decoded=result.stdout.splitlines()
+    if result.returncode==0 and len(decoded)==len(names):
+        readable={name:label for name,label in zip(names,decoded) if name!=label}
+        for symbol in symbols:
+            if symbol["name"] in readable:
+                symbol["display_name"]=readable[symbol["name"]]
 
 
 def assemble(elf, link, chip, config, sources, object_dir, elf_path=None):
@@ -66,11 +84,31 @@ def assemble(elf, link, chip, config, sources, object_dir, elf_path=None):
                 identity=identity, diagnostics=diag, warnings=diag.messages())
 
 
+def linker_declarations(script, regions):
+    """Compare literal GNU ld MEMORY declarations, leaving expressions unevaluated."""
+    text = re.sub(r"/\*.*?\*/|//[^\n]*", "", script, flags=re.S)
+    block = re.search(r"\bMEMORY\s*\{([^}]*)\}", text)
+    if not block:
+        return dict(status="unverified", compared=[], mismatches=[])
+    scalar = r"(0[xX][0-9a-fA-F]+|[0-9]+)\s*([KkMm]?)"
+    entry = re.compile(rf"([\w.]+)\s*(?:\([^)]*\))?\s*:\s*(?:ORIGIN|ORG|o)\s*=\s*{scalar}\s*,\s*(?:LENGTH|LEN|l)\s*=\s*{scalar}(?=\s*(?:;|$|[\w.]+\s*(?:\([^)]*\))?\s*:))", re.M)
+    def number(value, suffix):
+        return int(value, 16 if value.lower().startswith("0x") else 10) * {"": 1, "k": 1024, "m": 1048576}[suffix.lower()]
+    declarations = {n: (number(a, au), number(b, bu)) for n, a, au, b, bu in entry.findall(block[1])}
+    mapped = {r["name"]: (r["start"], r["size"]) for r in regions}
+    compared = sorted(declarations.keys() & mapped.keys())
+    mismatches = [dict(region=n, ld=declarations[n], map=mapped.get(n))
+                  for n in sorted(declarations) if declarations[n] != mapped.get(n)]
+    state = "mismatch" if mismatches else "layout-consistent" if compared else "unverified"
+    return dict(status=state, compared=compared, mismatches=mismatches, identity_proven=False, layout_source="MAP")
+
+
 def analyze(project=None, *, elf=None, map_path=None, chip=None, root=None):
     """Read-only analysis. All paths may be Path objects. The report is strict-JSON serializable."""
     ctx = load_inputs(project, elf=elf, map_path=map_path, chip=chip, root=root)
     data = ctx["data"]
     binary = read_elf(data["elf"])
+    demangle_symbols(binary["symbols"])
     sources, extra = {}, []
     if "compile_commands" in data:
         try:
@@ -83,13 +121,21 @@ def analyze(project=None, *, elf=None, map_path=None, chip=None, root=None):
         raise ValueError(f"芯片描述不是合法 JSON: {exc}") from exc
     report = assemble(binary, parse_map(data["map"].decode(errors="replace")), chip_data,
                       ctx["config"], sources, ctx["link_dir"], ctx["paths"]["elf"])
+    if "ld" in data:
+        relation = linker_declarations(data["ld"].decode(errors="replace"), report["map"]["regions"])
+        report["ld_map"] = relation
+        for item in relation["mismatches"]:
+            report["diagnostics"].add("warning", "ld-map-mismatch",
+                                      f"链接脚本与 MAP 的 {item['region']} 起点或容量不一致；本次布局使用 MAP")
+        if relation["mismatches"]:
+            report["complete"] = False
     for message in ctx["warnings"] + extra:
         report["diagnostics"].add("warning", "input", message)
     report["warnings"] = report["diagnostics"].messages()
     report["diagnostics"] = list(report["diagnostics"])
     ensure_unchanged(ctx["paths"], ctx["stats"])
     root = ctx["root"]
-    report["metadata"] = dict(tool=__version__, model=MODEL_VERSION,
+    report["metadata"] = dict(source="Static Analysis", tool=__version__, model=MODEL_VERSION,
                               analyzed_at=datetime.now(timezone.utc).isoformat(),
                               inputs=ctx["inputs"], project_root=str(root), project_name=root.name,
                               root_source=ctx["root_source"],

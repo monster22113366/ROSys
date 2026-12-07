@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=${1:?输出目录}
+headers=${ROSYS_V2_CMSIS:-vendor/cmsis}
+if [[ ! -d "$headers" && -d evidence/v2/sdk-header-ref ]]; then headers=evidence/v2/sdk-header-ref; fi
+mkdir -p "$out"
+arm-none-eabi-gcc --version | head -1
+opts=(-std=c11 -Wall -Wextra -Werror -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard -ffunction-sections -fdata-sections -fstack-usage -O2)
+incs=(-DSTM32H723xx -Itests/prof -Ifirmware/rosys_prof -I"$headers/Core" -I"$headers/Device" -Isnapshots/dog_test_20261203T071335Z/USER_FILE/Bsp)
+for enabled in 0 1; do
+  arm-none-eabi-gcc "${opts[@]}" "${incs[@]}" -DROSYS_PROF_ENABLE="$enabled" -c firmware/rosys_prof/rosys_prof.c -o "$out/prof$enabled.o"
+done
+arm-none-eabi-gcc "${opts[@]}" "${incs[@]}" -c snapshots/dog_test_20261203T071335Z/USER_FILE/Bsp/bsp_dwt.c -o "$out/bsp_dwt.o"
+arm-none-eabi-size "$out"/prof*.o "$out/bsp_dwt.o"
+test -z "$(arm-none-eabi-nm "$out/prof0.o")"
+arm-none-eabi-readelf -h "$out/prof1.o"

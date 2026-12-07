@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+target="$PWD/.venv-v2"
+if [[ -L "$target" ]]; then
+  printf '%s\n' '拒绝写入符号链接形式的 .venv-v2' >&2
+  exit 2
+fi
+if [[ -x "$target/bin/python" ]] && "$target/bin/python" -B -c 'import fastapi, uvicorn, numpy, mujoco, elftools, mcp'; then
+  exit 0
+fi
+wheelhouse="${ROSYS_V2_WHEELHOUSE:-$PWD/vendor/wheels}"
+if [[ -d "$wheelhouse" ]]; then
+  python3.12 -m venv "$target"
+  "$target/bin/python" -m pip install --no-index --find-links "$wheelhouse" --require-hashes -r requirements.lock
+elif [[ -x .venv/bin/python ]]; then
+  source_site=$(.venv/bin/python -B -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+  python3.12 -m venv --without-pip "$target"
+  dest_site=$("$target/bin/python" -B -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+  cp -a "$source_site/." "$dest_site/"
+  rm -f "$dest_site"/__editable__*rosys* 
+  rm -rf "$dest_site"/rosys-1.0.0.dist-info
+else
+  printf '%s\n' '需要 ROSYS_V2_WHEELHOUSE 指向已缓存的锁定 wheel，或本目录下的兼容 .venv。' >&2
+  exit 2
+fi
+"$target/bin/python" -B -c 'import fastapi, uvicorn, numpy, mujoco, elftools, mcp'

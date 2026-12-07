@@ -18,7 +18,7 @@ await withChrome(async page => {
   const rows = await page.evaluate(`document.querySelectorAll('tbody tr').length`)
   assert.equal(rows, Object.keys(p.stats).length); step(`函数表 ${rows} 行与 profile.json 一致`)
   await page.click('分布'); await page.until(() => page.evaluate(`!!document.querySelector('.chart canvas')`), '分布图'); step('分布图渲染')
-  await page.click('时间线'); await page.until(() => page.evaluate(`!!document.querySelector('.chart canvas')`), '时间线'); step('时间线渲染')
+  await page.click('时间线'); await page.until(() => page.evaluate(`!!document.querySelector('.cpu-unknown')`), '旧流 CPU 执行状态未知'); step('时间线渲染')
   if (shot) {
     await page.call('Emulation.setDeviceMetricsOverride', {width: 1400, height: 900, deviceScaleFactor: 1, mobile: false})
     await new Promise(r => setTimeout(r, 400))

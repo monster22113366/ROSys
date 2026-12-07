@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rosys"
-version = "1.1.0"
+version = "2.1.0"
 requires-python = ">=3.12"
 description = "Robot Observation System: static memory (O02), motion (O03), profiler (O04), workbench (O05)"
 # O02 needs only pyelftools; the other modules are optional extras so the offline report keeps a minimal footprint.

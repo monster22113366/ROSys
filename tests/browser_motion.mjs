@@ -24,8 +24,8 @@ await withChrome(async page => {
   const idxMeasured = doc.frames.q_status.findIndex(f => f[0] === 'measured')
   const idxUnknown = doc.frames.q_status.findIndex(f => f[0] !== 'measured')
   const seekTo = t => page.setValue('input[aria-label="时间定位"]', String(t))
-  if (idxUnknown >= 0) { await seekTo(doc.frames.t[idxUnknown]); await page.until(() => page.evaluate(`[...document.querySelectorAll('.motion-status td')].some(td=>td.textContent.startsWith('未知')||td.textContent==='过期'||td.textContent==='无样本')`), '未知状态显示'); step('关节角未知时显示“未知/过期”，不显示为实测') }
-  if (idxMeasured >= 0) { await seekTo(doc.frames.t[idxMeasured]); await page.until(() => page.evaluate(`document.querySelector('.motion-status td:nth-child(2)').textContent==='实测'`), '实测状态'); step('定位到实测帧显示“实测”') }
+  if (idxUnknown >= 0) { await seekTo(doc.frames.t[idxUnknown]); await page.until(() => page.evaluate(`document.querySelector('.geometry-quality')?.dataset.state!=='measured'`), '未知状态显示'); step('关节角未知时显示“未知/过期”，不显示为实测') }
+  if (idxMeasured >= 0) { await seekTo(doc.frames.t[idxMeasured]); await page.until(() => page.evaluate(`document.querySelector('.geometry-quality')?.dataset.state==='measured'`), '实测状态'); step('定位到有效帧显示位姿映射有效') }
   await seekTo(t0)
   await page.click('帧 ▶'); await page.until(() => page.evaluate(`document.body.innerText.includes('帧 2/')`), '单帧步进'); step('单帧步进')
   await page.setValue('.transport select', '4')

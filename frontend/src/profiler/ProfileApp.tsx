@@ -1,14 +1,15 @@
+import {EXECUTION_TABS,ExecutionViews,type ExecutionTab} from './ExecutionViews'
 import {useEffect,useMemo,useRef,useState} from 'react'
 import type {ColumnDef} from '@tanstack/react-table'
 import * as echarts from 'echarts/core'
-import {BarChart,CustomChart} from 'echarts/charts'
+import {BarChart} from 'echarts/charts'
 import {GridComponent,TooltipComponent,DataZoomComponent} from 'echarts/components'
 import {CanvasRenderer} from 'echarts/renderers'
 import {Shell} from '../shared/Shell'
 import {Grid} from '../shared/Grid'
 import {histogram} from './histogram'
 import {ctxName,type Profile,type Stat} from './types'
-echarts.use([BarChart,CustomChart,GridComponent,TooltipComponent,DataZoomComponent,CanvasRenderer])
+echarts.use([BarChart,GridComponent,TooltipComponent,DataZoomComponent,CanvasRenderer])
 
 const TABS=['函数表','分布','时间线','调用关系','说明与预算'] as const
 export type Tab=typeof TABS[number]
@@ -17,7 +18,7 @@ const columns:ColumnDef<Stat,any>[]=[{accessorKey:'zone',header:'区间'},{acces
   {accessorKey:'mean_us',header:'平均 µs',cell:c=>f2(c.getValue())},{accessorKey:'p50_us',header:'中位 µs',cell:c=>f2(c.getValue())},
   {accessorKey:'min_us',header:'最小 µs',cell:c=>f2(c.getValue())},{accessorKey:'max_us',header:'最大 µs',cell:c=>f2(c.getValue())},
   {accessorKey:'total_us',header:'合计 µs',cell:c=>f2(c.getValue())},{accessorKey:'exclusive_mean_us',header:'独占平均 µs',cell:c=>f2(c.getValue())},
-  {accessorKey:'preempted_total_us',header:'被抢占 µs',cell:c=>f2(c.getValue())},{id:'ctx',header:'上下文',accessorFn:s=>s.contexts.map(ctxName).join(', ')}]
+  {accessorKey:'preempted_total_us',header:'被抢占 µs',cell:c=>f2(c.getValue())},{id:'ctx',header:'上下文',accessorFn:s=>s.contexts.map(c=>typeof c==='number'?ctxName(c):c).join(', ')}]
 
 function useChart(option:echarts.EChartsCoreOption){
   const ref=useRef<HTMLDivElement>(null)
@@ -41,21 +42,8 @@ function Distribution({p}:{p:Profile}){
 }
 
 function Timeline({p}:{p:Profile}){
-  const option=useMemo(()=>{
-    const us=1e6/p.clock_hz,ctxs=[...new Set(p.calls.map(c=>c.ctx))].sort((a,b)=>a-b)
-    const data=p.calls.filter(c=>c.complete).map(c=>[(c.begin!-p.t0)*us,(c.end!-p.t0)*us,ctxs.indexOf(c.ctx),c.depth??0,c.zone])
-    const colors=['#7aa2f7','#9ece6a','#e0af68','#bb9af7','#7dcfff','#f7768e']
-    return {animation:false,textStyle:{color:'#c0caf5'},grid:{left:150,right:20,top:20,bottom:60},
-      tooltip:{renderMode:'richText',formatter:(x:{value:(number|string)[]})=>`${x.value[4]}  ${(Number(x.value[1])-Number(x.value[0])).toFixed(2)} µs`},
-      dataZoom:[{type:'inside',filterMode:'weakFilter'},{type:'slider',filterMode:'weakFilter',height:18,bottom:10}],
-      xAxis:{type:'value',name:'µs',scale:true},yAxis:{type:'category',data:ctxs.map(ctxName),inverse:true},
-      series:[{type:'custom',encode:{x:[0,1],y:2},data,renderItem:(_:unknown,api:any)=>{
-        const s=api.coord([api.value(0),api.value(2)]),e=api.coord([api.value(1),api.value(2)]),band=api.size([0,1])[1]*0.8,d=api.value(3)
-        const h=band/4,y=s[1]-band/2+d*h
-        return {type:'rect',shape:{x:s[0],y,width:Math.max(1,e[0]-s[0]),height:h-1},style:{fill:colors[p.zones.indexOf(String(api.value(4)))%colors.length]}}}}]}},[p])
-  const ref=useChart(option)
-  return <><p>每行一个异常上下文（IPSR），同行内按嵌套深度分层。仅显示完整调用；溢出与不完整调用见“说明与预算”。{p.calls_truncated?' 调用数超过视图上限，已截断显示（统计不受影响）。':''}</p>
-    <div className="chart" ref={ref} role="img" aria-label="时间线"/></>
+  return <section><h2>CPU 实际执行时间线</h2><p>旧 RPRF 只提供已插桩调用事件。整个观察窗口的 CPU 执行状态未知。</p>
+    <div className="cpu-unknown" role="img" aria-label="整段 CPU 执行未知">未知 · {(p.budget.span_s*1e6).toLocaleString()} µs</div></section>
 }
 
 export const PROFILE_TABS=TABS
@@ -82,6 +70,22 @@ export function ProfileViews({p,tab}:{p:Profile;tab:Tab}){
 
 export function ProfileApp({p}:{p:Profile}){
   const [tab,select]=useState<Tab>('函数表')
+  const [execution,selectExecution]=useState<ExecutionTab>('性能总览')
+  const [other,compare]=useState<Profile>(),[error,fail]=useState('')
+  if(p.execution_model)return <Shell feature={{id:'O04',title:'动态性能分析'}} tabs={EXECUTION_TABS} tab={execution}
+    select={selectExecution} project={p.experiment??'性能记录'}>
+    {execution==='性能对比'&&<div className="toolbar"><label>本地性能数据 profile.json<input type="file" accept=".json,application/json" onChange={async e=>{
+      const file=e.currentTarget.files?.[0];if(!file)return
+      try{
+        if(file.size>256*1024*1024)throw Error('文件超过 256 MiB')
+        const value=JSON.parse(await file.text()) as Profile
+        if(value?.execution_model!==p.execution_model||typeof value.stats!=='object'||!value.stats||!value.cpu||!Array.isArray(value.intervals)||!Array.isArray(value.calls)||
+          !Number.isFinite(value.cpu.duration_us)||value.cpu.duration_us<=0)throw Error('请选择 ROSys 同契约性能归档中的 profile.json')
+        compare(value);fail('')
+      }catch(x){compare(undefined);fail(x instanceof Error?x.message:String(x))}
+    }}/></label>{other&&<button onClick={()=>compare(undefined)}>移除比较记录</button>}</div>}
+    {error&&<p className="banner bad" role="alert">{error}</p>}
+    <ExecutionViews p={p} tab={execution} select={selectExecution} other={other}/></Shell>
   return <Shell feature={{id:'O04',title:'动态性能分析'}} tabs={TABS} tab={tab} select={select} project={`${p.clock_hz/1e6} MHz`}
     status={p.source==='measured'?undefined:<span className="bad">{p.source==='synthetic'?'合成数据':'宿主模拟'}，非 MCU 实测</span>}>
     <ProfileViews p={p} tab={tab}/></Shell>

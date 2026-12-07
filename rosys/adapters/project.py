@@ -110,6 +110,9 @@ def load_inputs(project=None, *, elf=None, map_path=None, chip=None, root=None):
         if key == "compile_commands" and not path.exists():
             warnings.append(f"可选编译数据库缺失: {path}")
             continue
+        if key == "compile_commands" and not path.is_file():
+            warnings.append(f"可选编译数据库不是普通文件: {path}")
+            continue
         data[key], stats[key] = _read(path, labels[key])
         inputs[key] = fingerprint(path, data[key], stats[key])
     if config_path:
@@ -140,6 +143,13 @@ def source_index(data, root):
     if not isinstance(entries, list):
         raise ValueError("compile_commands.json 顶层必须是数组")
     for item in entries:
+        if not isinstance(item, dict) or any(not isinstance(item.get(k), str) for k in ("directory", "file")):
+            raise ValueError("编译数据库条目缺少有效 directory/file")
+        if "arguments" in item and (not isinstance(item["arguments"], list)
+                                    or not all(isinstance(arg, str) for arg in item["arguments"])):
+            raise ValueError("编译数据库 arguments 必须是字符串数组")
+        if any(k in item and not isinstance(item[k], str) for k in ("command", "output")):
+            raise ValueError("编译数据库 command/output 必须是字符串")
         output = item.get("output")
         if not output:
             args = item.get("arguments") or shlex.split(item.get("command", ""))

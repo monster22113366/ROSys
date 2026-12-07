@@ -1,66 +1,144 @@
-// O05 end-to-end: real server (mock backend) + real Chrome.
-// Usage: node tests/browser_workbench.mjs <base-url-with-#token> [--screenshot file]
+// Production Workbench, Mock and ARM fixture only. The local test runner owns the server.
 import assert from 'node:assert/strict'
 import {writeFile} from 'node:fs/promises'
+import {resolve} from 'node:path'
 import {withChrome} from './cdp.mjs'
-
-const url = process.argv[2]
-const shot = process.argv.includes('--screenshot') ? process.argv[process.argv.indexOf('--screenshot') + 1] : null
-const origin = new URL(url).origin
-const step = s => console.log('  ✓ ' + s)
-const sleep = ms => new Promise(r => setTimeout(r, ms))
-
-await withChrome(async page => {
-  await page.call('Emulation.setDeviceMetricsOverride', {width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false})
-  await page.open(url)
-  await page.text('实验控制'); await page.text('后端 mock'); step('工作台加载，后端为 mock')
-  assert(!(await page.evaluate('location.hash')).includes('token'), '令牌应从地址栏移除'); step('令牌已从 URL 片段移入 sessionStorage')
-
-  await page.click('分析当前构建'); await page.text('物理总容量', 30000); step('O02：工作台内分析当前构建并显示总览')
-  await page.click('符号浏览器'); await page.until(() => page.evaluate(`document.querySelectorAll('.dv-groupview tbody tr').length>5`), '符号表'); step('O02 符号浏览器在面板内可用')
-
-  const confirmAndRun = async (label, expectWarning) => {
-    await page.click(label)
-    await page.until(() => page.evaluate(`!!document.querySelector('[role=dialog]')`), '确认对话框')
-    if (expectWarning) await page.text('不是安全停机')
-    await page.click('确认执行')
+const url=process.argv[2]
+const origin=new URL(url).origin
+const shot=process.argv.includes('--screenshot')?process.argv[process.argv.indexOf('--screenshot')+1]:null
+const step=s=>console.log('✓ '+s)
+const measurement=ms=>new Promise(r=>setTimeout(r,ms))
+await withChrome(async page=>{
+  const started=performance.now()
+  const resize=(width,height)=>page.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false})
+  const select=async(label,value)=>{
+    const ok=await page.evaluate(`(()=>{const x=[...document.querySelectorAll('select')].find(e=>(e.getAttribute('aria-label')??e.parentElement.firstChild.textContent)===${JSON.stringify(label)});
+      if(!x||![...x.options].some(o=>o.value===${JSON.stringify(value)}))return false;
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(x,${JSON.stringify(value)});x.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)
+    assert(ok,'selector '+label+' → '+value)
   }
-  await confirmAndRun('构建'); await page.until(() => page.evaluate(`[...document.querySelectorAll('td')].some(t=>t.textContent==='succeeded')`), '构建成功', 15000); step('构建（mock）经确认后成功')
-  await confirmAndRun('开始采集'); await page.text('采集中', 15000); step('开始采集（mock）')
-  await page.click('O01 实时曲线'); await page.text('实时', 15000)
-  await page.until(() => page.evaluate(`document.querySelectorAll('.wb select option').length>10`), '实时信号列表', 15000); step('O01 实时曲线收到解码帧')
-  await confirmAndRun('烧录'); await page.text('采集进行中，禁止烧录'); step('采集中烧录被互斥拒绝')
-  await confirmAndRun('停止采集', true); await page.until(() => page.evaluate(`!document.body.innerText.includes('采集中：')`), '采集停止', 15000)
-  step('停止采集：确认框提示“不是安全停机”，采集已停止')
-
-  await page.click('O03 运动')
-  const cap = await page.until(() => page.evaluate(`(()=>{const s=[...document.querySelectorAll('select')].find(x=>[...x.options].some(o=>o.value.endsWith('_mock')));return s?[...s.options].find(o=>o.value.endsWith('_mock')).value:null})()`), '运动实验列表', 15000)
-  await page.evaluate(`(()=>{const s=[...document.querySelectorAll('select')].find(x=>[...x.options].some(o=>o.value===${JSON.stringify(cap)}));
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,${JSON.stringify(cap)});s.dispatchEvent(new Event('change',{bubbles:true}))})()`)
-  await page.text('合成数据', 30000); await page.until(() => page.evaluate(`!!document.querySelector('.scene canvas')`), '三维视图'); step('O03：刚采集的 mock 实验可回放并标注合成数据')
-
-  await page.click('数据与历史'); await page.text('导出 ZIP'); await page.text('合成/mock'); step('数据与历史列出实验并标注来源')
-
-  await page.click('终端'); await page.text('关闭此面板会结束终端进程')
-  await page.until(() => page.evaluate(`!!document.querySelector('.xterm-helper-textarea')`), 'xterm')
-  await sleep(500)
+  const snap=async(tag)=>{if(shot){const name=tag?shot.replace(/\.png$/,`-${tag}.png`):shot
+    await writeFile(name,Buffer.from((await page.call('Page.captureScreenshot',{format:'png'})).data,'base64'))}}
+  const canvas=async(selector)=>page.until(()=>page.evaluate(`!!document.querySelector(${JSON.stringify(selector)})`),selector,25000)
+  const clip=async()=>{
+    const horizontal=await page.evaluate(`(()=>{const el=document.querySelector('.v2-content');return el.scrollWidth-el.clientWidth})()`)
+    assert(horizontal<3,'workspace horizontal overflow '+horizontal)
+  }
+  await resize(1920,1080)
+  await page.open(url)
+  await page.text('ROSys_Demo');await page.text('观测模块');await page.text('Static Analysis')
+  assert(!(await page.evaluate('location.hash')).includes('token'))
+  await snap('overview');await clip();step('概览与实算指标，1920×1080')
+  await page.click('静态内存',{scope:'nav button',exact:false});await page.text('静态占用率')
+  await snap('memory');await clip();await page.click('分析报告');await page.click('预览离线报告');await page.text('静态占用率');await page.click('地址布局',{scope:'[aria-label="静态内存报告预览"] button'});await page.text('地址断口');await snap('memory-map');await page.click('分析当前构建');await page.until(()=>page.evaluate(`[...document.querySelectorAll('button')].some(x=>x.textContent==='分析当前构建'&&!x.disabled)`),'重新分析完成',30000)
+  await page.click('符号分析');await page.until(()=>page.evaluate(`document.querySelectorAll('tbody tr').length>1`),'符号')
+  await page.click('构建对比');await select('当前构建 B','Stress')
+  await page.until(()=>page.evaluate(`document.querySelectorAll('tbody tr').length>0`),'构建差异').catch(async e=>{console.log(await page.evaluate(`document.querySelector('main').innerText`),page.exceptions);await snap('diff-debug');throw e})
+  step('O02 全区域、真实分析、符号、A/B 差异')
+  await page.click('动态性能',{scope:'nav button',exact:false})
+  await page.text('CPU 总占用',30000);await canvas('.observation-chart canvas')
+  await page.click('执行追踪');await page.text('宏观比例');await page.click('查看 4 ms');await canvas('.cpu-track')
+  await page.text('CAN_RX');await page.click('放大');await page.click('向右平移');await page.click('重置时间线')
+  await page.click('查看 4 ms');await snap('cpu');await clip()
+  await page.click('动态内存');await page.text('峰值使用率');await canvas('.observation-chart canvas')
+  await page.click('性能对比');await page.text('违约比例');await page.text('最大响应')
+  await page.click('函数性能');await page.text('P99')
+  await page.click('实时性');await page.text('违约')
+  await select('性能记录 A','Fault');await page.click('性能总览');await page.text('覆盖不完整')
+  step('O04 六个视图、时间选区、缩放、Fault 未知、Normal/Stress 对比')
+  await page.click('实时遥测',{scope:'nav button',exact:false})
+  await page.until(()=>page.evaluate(`[...document.querySelectorAll('button')].some(x=>x.textContent==='开始模拟采集'&&!x.disabled)`),'Mock 控制就绪');await page.click('开始模拟采集');await page.click('确认执行');await page.text('采集中')
+  await canvas('.observation-chart canvas')
+  const wheel=await page.evaluate(`(()=>{const el=document.querySelector('.observation-chart');el.scrollIntoView({block:'center'});const r=el.getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})()`)
+  await page.call('Input.dispatchMouseEvent',{type:'mouseWheel',x:wheel[0],y:wheel[1],deltaX:0,deltaY:-120})
+  const zoom=()=>page.evaluate(`document.querySelector('.observation-chart')?.dataset.window`)
+  const window=await page.until(async()=>{const current=await zoom();return current&&current!=='all'&&current},'O01 滚轮缩放')
+  await page.click('暂停显示');await page.text('恢复显示')
+  await page.click('工程总览',{scope:'nav button',exact:false})
+  await page.click('实时遥测',{scope:'nav button',exact:false})
+  await page.text('恢复显示');await canvas('.observation-chart canvas')
+  assert.equal(await zoom(),window)
+  await page.click('恢复实时跟随')
+  await page.click('移除 imu/roll',{scope:'[aria-label="移除 imu/roll"]',exact:false}).catch(async()=>{
+    await page.evaluate(`document.querySelector('[aria-label="移除 imu/roll"]')?.click()`)
+  })
+  await page.click('空间可视化',{scope:'nav button',exact:false})
+  await page.evaluate(`[...document.querySelectorAll('label')].find(x=>x.textContent.includes('实时重建')).querySelector('input').click()`)
+  await canvas('.scene canvas')
+  await page.text('输入有效')
+  await page.click('实时遥测',{scope:'nav button',exact:false})
+  await page.until(()=>page.evaluate(`[...document.querySelectorAll('button')].some(x=>x.textContent==='停止采集'&&!x.disabled)`),'停止控制就绪');await page.click('停止采集');await page.click('确认执行');await page.text('采集已结束',25000)
+  await page.click('历史分析');await page.text('有效样本')
+  await select('叠加对照实验','Stress')
+  await page.until(()=>page.evaluate(`[...document.querySelectorAll('.telemetry-grid tbody tr')].some(r=>r.cells[0]?.textContent==='Stress'&&r.cells[1]?.textContent==='ctrl/exec_us')`),'对照实验实际统计')
+  await page.text('各实验使用自己的时间原点')
+  await select('叠加对照实验','')
+  await page.click('实验报告');await page.text('预览离线报告')
+  await page.click('预览离线报告');await page.text('归档信号');await canvas('.observation-chart canvas')
+  step('O01 paced replay、显示暂停、选择、历史统计、自动报告，O03 实时状态')
+  await page.click('空间可视化',{scope:'nav button',exact:false})
+  await canvas('.scene canvas')
+  assert(await page.evaluate(`[...document.querySelectorAll('label')].find(x=>x.textContent.includes('实时重建')).querySelector('input').checked`))
+  await page.evaluate(`[...document.querySelectorAll('label')].find(x=>x.textContent.includes('实时重建')).querySelector('input').click()`)
+  await canvas('.scene canvas');await page.click('播放');await measurement(320)
+  await page.click('暂停');await page.evaluate(`[...document.querySelectorAll('label')].find(x=>x.textContent.includes('空间点轨迹')).querySelector('input').click()`);await page.setValue('input[aria-label="X 局部偏移 (m)"]','0.07');await page.click('下一帧',{scope:'[aria-label="下一帧"]',exact:false}).catch(async()=>{
+    await page.evaluate(`document.querySelector('[aria-label="下一帧"]').click()`)
+  })
+  const xy=await page.evaluate(`(()=>{const r=document.querySelector('.scene canvas').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`)
+  await page.call('Input.dispatchMouseEvent',{type:'mousePressed',x:xy[0],y:xy[1],button:'left',clickCount:1})
+  await page.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:xy[0]+40,y:xy[1]+20,button:'left',buttons:1})
+  await page.call('Input.dispatchMouseEvent',{type:'mouseReleased',x:xy[0]+40,y:xy[1]+20,button:'left',clickCount:1})
+  await snap('motion')
+  await resize(1120,760);await select('模型','rigid');await page.text('根位置');await canvas('.scene canvas');await clip();await page.click('模型配置');await page.text('实际信号组');await page.click('验证并保存');await page.text('配置已验证')
+  step('O03 历史三维、播放逐帧、相机、刚体模型、1120×760')
+  await page.click('实验历史',{scope:'nav button',exact:false});await page.text('导出 ZIP')
+  await page.evaluate(`document.querySelector('input[type=file]').id='archive-upload'`)
+  const {root}=await page.call('DOM.getDocument')
+  const {nodeId}=await page.call('DOM.querySelector',{nodeId:root.nodeId,selector:'#archive-upload'})
+  await page.call('DOM.setFileInputFiles',{nodeId,files:[resolve('snapshots/dog_test_20261203T071335Z/tests/telemetry/r061_v1.zip')]})
+  await page.text('r061_v1')
+  await page.evaluate(`[...document.querySelectorAll('tbody tr')].find(row=>row.innerText.includes('r061_v1')).querySelector('button').click()`)
+  await page.click('重命名')
+  await page.setValue('form input','Offline QA r061')
+  await page.click('保存名称');await page.text('Offline QA r061')
+  await page.click('打开观测数据');await page.text('有效样本')
+  await page.until(()=>page.evaluate(`[...document.querySelectorAll('select')].some(s=>s.selectedOptions[0]?.textContent==='Offline QA r061')`),'重命名实验为当前分析源')
+  step('实验历史导入旧 O01 ZIP、重命名和同源跳转')
+  if(process.env.ROSYS_BROWSER_EXTERNAL){
+    await page.click('工程管理',{scope:'nav button',exact:false})
+    await page.click('浏览本地目录')
+    await page.until(()=>page.evaluate(`[...document.querySelectorAll('button')].some(x=>x.textContent==='上一级'&&!x.disabled)`),'目录浏览已经载入')
+    await page.click('上一级');await page.text('External_MCU');await page.click('External_MCU');await page.text(process.env.ROSYS_BROWSER_EXTERNAL)
+    await page.click('选择此目录');await page.text('注册外部工程')
+    await page.until(()=>page.evaluate(`[...document.querySelectorAll('button')].some(x=>x.textContent==='注册外部工程'&&!x.disabled)`),'自动扫描后可注册')
+    await page.click('注册外部工程')
+    await page.until(()=>page.evaluate(`document.querySelector('.v2-title small')?.textContent.includes('External_MCU')`),'外部工程已切换')
+    await page.text('暂无已登记实验')
+    step('本地目录逐级浏览、外部注册、自动扫描与实验隔离')
+  }
+  await select('当前工程','ROSys_Integration_Test');await page.until(()=>page.evaluate(`document.querySelector('.v2-title small')?.textContent.includes('ROSys_Integration_Test')`),'工程切换已生效')
+  await page.click('工程管理',{scope:'nav button',exact:false});await page.text('当前工程 · ROSys_Integration_Test').catch(async error=>{console.log(await page.evaluate(`document.querySelector('.v2-content').innerText`));throw error});await page.click('浏览本地目录');await page.text('选择此目录');await page.click('取消浏览');await page.click('扫描并预览部署')
+  await page.text('应用预览计划');await page.evaluate(`[...document.querySelectorAll('summary')].find(el=>el.textContent==='公共集成').click()`);await page.text('observe.cmake');await page.click('应用预览计划');await page.click('确认执行');await page.text('部署记录已更新')
+  await page.click('验证 ARM 构建',{exact:false});await page.click('确认执行');await page.text('ARM 生成与完整链接完成',40000)
+  await page.text('EM_ARM');await snap('deployment');await page.click('回滚部署');await page.click('确认执行')
+  await page.until(()=>page.evaluate(`![...document.querySelectorAll('button')].some(x=>x.textContent==='回滚部署')`),'回滚完成')
+  step('O05 切换、部署计划、人工确认按钮、生成、ARM 链接、回滚')
+  await page.click('终端与 AI',{scope:'nav button',exact:false});await page.text('持久会话');await canvas('.xterm-helper-textarea')
   await page.evaluate(`document.querySelector('.xterm-helper-textarea').focus()`)
-  await page.call('Input.insertText', {text: 'echo ROSYS_$((6*7))'})
-  await page.call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r'})
-  await page.until(() => page.evaluate(`[...document.querySelectorAll('.xterm-rows div')].some(d=>d.textContent.includes('ROSYS_42'))`), '终端输出', 15000)
-  step('终端（xterm + PTY）执行命令并回显')
-
-  if (shot) { await writeFile(shot, Buffer.from((await page.call('Page.captureScreenshot', {format: 'png'})).data, 'base64')); step('截图 ' + shot) }
-  await sleep(1500)                                   // let the debounced layout save run
-  await page.open(origin + '/')                       // token persists in sessionStorage
-  await page.text('实验控制')
-  await page.until(() => page.evaluate(`[...document.querySelectorAll('.dv-tab')].some(t=>t.textContent.includes('终端'))`), '布局恢复', 15000)
-  step('重新加载后恢复已保存布局（含终端面板）')
-
-  const foreign = page.requests.filter(u => !u.startsWith(origin) && !u.startsWith('ws://' + new URL(url).host) && !u.startsWith('data:') && !u.startsWith('blob:'))
-  assert.deepEqual(foreign, [], '向本机服务以外发出请求')
-  assert.deepEqual(page.exceptions, [], '未处理异常')
-  assert.deepEqual(page.logs.filter(t => /Content Security Policy|Refused/i.test(t)), [], 'CSP 违规')
-  step('只访问本机服务、零未处理异常、零 CSP 违规')
-}, {offline: false, timeoutMs: 240000})
-console.log('通过：O05 工作台端到端（mock）')
+  await page.call('Input.insertText',{text:'echo ROSYS_$((6*7))'})
+  await page.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'})
+  const echoed=()=>page.until(()=>page.evaluate(`[...document.querySelectorAll('.xterm-rows div')].some(x=>x.textContent.includes('ROSYS_42'))`),'终端重连回显',15000)
+  await echoed();await page.click('工程总览',{scope:'nav button',exact:false});await page.click('终端 / 日志');await echoed()
+  await page.click('折叠');await page.click('终端 / 日志');await echoed()
+  await page.open(origin+'/');await echoed();await snap('terminal')
+  await page.click('新建终端');await page.text('Shell 2');await page.click('关闭会话');await page.click('确认关闭')
+  step('D06 多会话，折叠、刷新重连，显式关闭')
+  await page.click('终端与 AI',{scope:'nav button',exact:false});await page.click('MCP 状态');await page.text('stdio · 客户端按需连接');await page.text('memory_lookup');await snap('mcp')
+  await page.click('操作审批');await page.until(()=>page.evaluate(`[...document.querySelectorAll('button')].some(x=>x.textContent==='构建'&&!x.disabled)`),'Mock 操作就绪');await page.click('构建');await page.text('确认执行');await page.click('确认执行');await page.text('succeeded')
+  assert.deepEqual(page.exceptions,[],'浏览器未处理异常')
+  assert.deepEqual(page.console,[],'浏览器 console.error')
+  assert.deepEqual(page.logs.filter(t=>/Content Security Policy|Refused/i.test(t)),[],'浏览器 CSP')
+  assert.deepEqual(page.requests.filter(u=>!u.startsWith(origin)&&!u.startsWith('ws://'+new URL(url).host)&&!u.startsWith('data:')&&!u.startsWith('blob:')),[])
+  console.log('Browser flow elapsed ms',Math.round(performance.now()-started))
+  await snap('')
+},{offline:false,timeoutMs:230000})

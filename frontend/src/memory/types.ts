@@ -10,7 +10,7 @@ export interface Region {
 }
 export interface Section {id:number; name:string; vma:number; lma:number|null; size:number; alloc:boolean; type:string
   image:'loaded'|'nobits'|'unknown'|'none'; region:string|null; image_region:string|null}
-export interface SymbolRow {name:string; address:number; raw_address:number; lma:number|null; size:number; type:string
+export interface SymbolRow {name:string; display_name?:string; address:number; raw_address:number; lma:number|null; size:number; type:string
   binding:string; kind:string; locatable:boolean; region:string|null; section:string; object:string|null
   archive:string|null; member:string|null; source:string|null; origin:string; table:string}
 export interface Part {section:string; section_id:number; address:number; size:number; kind:string; reason:string|null

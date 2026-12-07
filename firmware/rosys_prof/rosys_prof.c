@@ -18,13 +18,14 @@ const char *const rosys_prof_zone_names[ROSYS_PROF_ZONE_COUNT] = {
 #undef ROSYS_PROF_ZONE
 };
 
-typedef struct { uint16_t zone; uint32_t start; uint32_t child; } frame_t;
+typedef struct { uint16_t zone; uint32_t start; uint32_t child; uint8_t ctx; } frame_t;
 
 static rosys_prof_record_t s_ring[ROSYS_PROF_CAPACITY];
 static uint32_t s_head, s_tail;              /* head: producer (any context, locked); tail: drain */
 static uint32_t s_pending_drops, s_epoch, s_last;
 static frame_t s_stack[ROSYS_PROF_MAX_DEPTH];
-static uint32_t s_depth;
+static uint32_t s_depth, s_suppressed_depth;
+static int s_sync_pending;
 static rosys_prof_stat_t s_stats[ROSYS_PROF_ZONE_COUNT];
 static rosys_prof_header_t s_header;
 static uint32_t s_packet_seq;
@@ -39,33 +40,42 @@ static int push_locked(uint32_t cycles, uint16_t zone, uint8_t type, uint8_t arg
     return 1;
 }
 
-/* Emit OVERFLOW first if drops are pending; then the record. Needs room for both. */
-static void record_locked(uint32_t cycles, uint16_t zone, uint8_t type, uint8_t arg) {
+/* Reserve the whole record group, including pending diagnostics. */
+static int reserve_locked(uint32_t cycles, uint32_t count) {
     if (cycles < s_last) {
         s_epoch++;
-        /* SYNC announces the new epoch so the host can unwrap even across drops. */
-        if (!push_locked(cycles, (uint16_t)s_epoch, ROSYS_PROF_EV_SYNC, (uint8_t)(s_epoch >> 16)))
-            s_pending_drops++;
+        s_sync_pending = 1;
     }
     s_last = cycles;
+    const uint32_t needed = count + (s_pending_drops != 0u) + (s_sync_pending != 0);
+    if (needed > ROSYS_PROF_CAPACITY - (s_head - s_tail)) {
+        s_pending_drops += count;
+        s_header.dropped += count;
+        return 0;
+    }
+    if (s_sync_pending) {
+        push_locked(cycles, (uint16_t)s_epoch, ROSYS_PROF_EV_SYNC, (uint8_t)(s_epoch >> 16));
+        s_sync_pending = 0;
+    }
     if (s_pending_drops) {
-        if (s_head - s_tail + 2u > ROSYS_PROF_CAPACITY) {
-            s_pending_drops++; s_header.dropped++;
-            return;
-        }
         push_locked(cycles, (uint16_t)(s_pending_drops > 0xFFFFu ? 0xFFFFu : s_pending_drops), ROSYS_PROF_EV_OVERFLOW, 0u);
         s_pending_drops = 0u;
     }
-    if (!push_locked(cycles, zone, type, arg)) {
-        s_pending_drops++; s_header.dropped++;
-    }
+    return 1;
+}
+
+static void record_locked(uint32_t cycles, uint16_t zone, uint8_t type, uint8_t arg) {
+    if (reserve_locked(cycles, 1u))
+        push_locked(cycles, zone, type, arg);
 }
 
 static uint8_t ipsr8(void) { uint32_t v = rosys_prof_port_ipsr(); return (uint8_t)(v > 255u ? 255u : v); }
 
 void rosys_prof_init(int dwt_ready, uint32_t clock_hz) {
     uint32_t key = rosys_prof_port_lock();
-    s_head = s_tail = s_pending_drops = s_epoch = s_depth = s_packet_seq = 0u;
+    s_head = s_tail = s_pending_drops = s_epoch = s_depth = s_suppressed_depth = s_packet_seq = 0u;
+    s_sync_pending = 0;
+    dwt_ready = dwt_ready && clock_hz != 0u;
     for (unsigned i = 0; i < ROSYS_PROF_ZONE_COUNT; ++i) {
         rosys_prof_stat_t z = {0u, 0u, UINT32_MAX, 0u, 0u, 0u};
         s_stats[i] = z;
@@ -99,14 +109,17 @@ void rosys_prof_begin(uint16_t zone) {
     if (!s_header.enabled || zone >= ROSYS_PROF_ZONE_COUNT) return;
     uint32_t key = rosys_prof_port_lock();
     const uint32_t now = rosys_prof_port_cycles();
-    if (s_depth < ROSYS_PROF_MAX_DEPTH) {
+    const uint8_t ctx = ipsr8();
+    if (s_depth < ROSYS_PROF_MAX_DEPTH && s_suppressed_depth == 0u) {
+        s_stack[s_depth].ctx = ctx;
         s_stack[s_depth].zone = zone; s_stack[s_depth].start = now; s_stack[s_depth].child = 0u;
         s_depth++;
         if (s_depth > s_header.depth_max) s_header.depth_max = (uint8_t)s_depth;
     } else {
         s_header.stack_overflow++;
+        s_suppressed_depth++;
     }
-    record_locked(now, zone, ROSYS_PROF_EV_BEGIN, ipsr8());
+    record_locked(now, zone, ROSYS_PROF_EV_BEGIN, ctx);
     rosys_prof_port_unlock(key);
 }
 
@@ -114,8 +127,11 @@ void rosys_prof_end(uint16_t zone) {
     if (!s_header.enabled || zone >= ROSYS_PROF_ZONE_COUNT) return;
     uint32_t key = rosys_prof_port_lock();
     const uint32_t now = rosys_prof_port_cycles();
-    record_locked(now, zone, ROSYS_PROF_EV_END, ipsr8());
-    if (s_depth == 0u || s_stack[s_depth - 1u].zone != zone) {
+    const uint8_t ctx = ipsr8();
+    record_locked(now, zone, ROSYS_PROF_EV_END, ctx);
+    if (s_suppressed_depth) {
+        s_suppressed_depth--;
+    } else if (s_depth == 0u || s_stack[s_depth - 1u].zone != zone || s_stack[s_depth - 1u].ctx != ctx) {
         s_header.mismatched++;
         s_stats[zone].incomplete++;
     } else {
@@ -143,11 +159,8 @@ void rosys_prof_tick(void) {
     if (!s_header.enabled) return;
     uint32_t key = rosys_prof_port_lock();
     const uint32_t now = rosys_prof_port_cycles();
-    if (now < s_last) s_epoch++;
-    s_last = now;
-    if (!push_locked(now, (uint16_t)s_epoch, ROSYS_PROF_EV_SYNC, (uint8_t)(s_epoch >> 16))) {
-        s_pending_drops++; s_header.dropped++;
-    }
+    if (reserve_locked(now, 1u))
+        push_locked(now, (uint16_t)s_epoch, ROSYS_PROF_EV_SYNC, (uint8_t)(s_epoch >> 16));
     rosys_prof_port_unlock(key);
 }
 
@@ -155,12 +168,9 @@ void rosys_prof_clock(uint64_t external_us) {
     if (!s_header.enabled) return;
     uint32_t key = rosys_prof_port_lock();
     const uint32_t now = rosys_prof_port_cycles();
-    if (s_head - s_tail + 2u <= ROSYS_PROF_CAPACITY) {
-        record_locked(now, 0u, ROSYS_PROF_EV_CLOCK, 0u);
-        if (s_head - s_tail < ROSYS_PROF_CAPACITY)
-            push_locked((uint32_t)external_us, (uint16_t)(external_us >> 32), ROSYS_PROF_EV_CLOCK_DATA, (uint8_t)(external_us >> 48));
-    } else {
-        s_pending_drops++; s_header.dropped++;
+    if (reserve_locked(now, 2u)) {
+        push_locked(now, 0u, ROSYS_PROF_EV_CLOCK, 0u);
+        push_locked((uint32_t)external_us, (uint16_t)(external_us >> 32), ROSYS_PROF_EV_CLOCK_DATA, (uint8_t)(external_us >> 48));
     }
     rosys_prof_port_unlock(key);
 }

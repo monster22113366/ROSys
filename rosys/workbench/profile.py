@@ -1,6 +1,6 @@
 """Versioned project profile (rosys.profile.project/1) with migration from O02 configs.
 
-All paths in a profile are relative to the profile file's directory unless absolute.
+Firmware, output and tool paths are project-relative; profile assets resolve beside the profile.
 Nothing here is specific to dog_test. Hardware actions are disabled unless
 ``hardware.enabled`` is true AND the server was started with --allow-hardware;
 the default backend is mock.
@@ -25,16 +25,17 @@ DEFAULTS = {
                   "openocd": {"config": None, "binary": "openocd", "scripts": None, "binary_sha256": None,
                               "swd_khz": 20000, "poll_ms": 10,
                               "heartbeat_timeout_s": 5}},
-    "outputs": {"captures": "rosys_data/captures", "memory_reports": "rosys_data/memory_reports",
+    "outputs": {"captures": "rosys_data/captures", "memory_reports": "memory_reports",
                 "analysis": "rosys_data/analysis"},
-    "motion": {"robot": None},
+    "motion": {"robot": None, "alternate": None},
+    "demo": None,
     "profiler": {"zones": None},
     "hardware": {"enabled": False, "backend": "mock", "probe_serial": None, "dap_info_serial": None, "control_swd_khz": 3600},
     "memory": {"confirmed_partition": None, "reserved_sections": ["._user_heap_stack"]},
 }
 PATH_KEYS = [("root",), ("chip",), ("firmware", "elf"), ("firmware", "map"), ("firmware", "ld"),
              ("firmware", "compile_commands"), ("telemetry", "tools"), ("telemetry", "schema"),
-             ("telemetry", "openocd", "config"), ("telemetry", "openocd", "scripts"), ("motion", "robot"), ("profiler", "zones"),
+             ("telemetry", "openocd", "config"), ("telemetry", "openocd", "scripts"), ("motion", "robot"), ("motion", "alternate"), ("profiler", "zones"),
              ("outputs", "captures"), ("outputs", "memory_reports"), ("outputs", "analysis"), ("build", "cwd")]
 ROOT_RELATIVE = {("firmware", k) for k in ("elf", "map", "ld", "compile_commands")} | {
     ("telemetry", "tools"), ("telemetry", "schema"), ("telemetry", "openocd", "config"), ("telemetry", "openocd", "scripts"), ("profiler", "zones")} | {
@@ -115,7 +116,11 @@ class Profile:
         for key in PATH_KEYS:
             p = self.resolve(*key)
             if p is not None:
-                rows.append(dict(key=".".join(key), path=str(p), exists=p.exists()))
+                directory = key in {("root",), ("build", "cwd"), ("telemetry", "tools"), ("telemetry", "openocd", "scripts")} or key[0] == "outputs"
+                valid = p.is_dir() if directory else p.is_file()
+                rows.append(dict(key=".".join(key), path=str(p), exists=valid,
+                                 status="ready" if valid else "wrong-type" if p.exists() else "missing",
+                                 expected="directory" if directory else "file"))
         return rows
 
     def public(self):
@@ -124,7 +129,14 @@ class Profile:
 
 
 def validate(data):
+    for group, default in DEFAULTS.items():
+        if isinstance(default, dict) and not isinstance(data.get(group), dict):
+            raise ValueError(f"{group} 必须是对象")
+    if not isinstance(data["telemetry"].get("openocd"), dict):
+        raise ValueError("telemetry.openocd 必须是对象")
     problems = []
+    if not isinstance(data.get("root"), str) or not data["root"].strip():
+        problems.append("root 必须是非空字符串路径")
     if not isinstance(data.get("name"), (str, type(None))):
         problems.append("name 必须是字符串")
     for key in PATH_KEYS:

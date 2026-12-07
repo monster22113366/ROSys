@@ -6,6 +6,7 @@ import {readFile, writeFile, rm, mkdir} from 'node:fs/promises'
 import {createHash} from 'node:crypto'
 
 const SINGLE = {
+  'telemetry-report': {out: 'rosys/assets/telemetry.html', title: 'ROSys · O01 遥测分析'},
   'memory-report': {out: 'rosys/assets/report.html', title: 'ROSys · O02 静态内存分析'},
   'motion-report': {out: 'rosys/assets/motion.html', title: 'ROSys · O03 运动可视化'},
   'trace-report': {out: 'rosys/assets/trace.html', title: 'ROSys · O04 动态性能分析'},

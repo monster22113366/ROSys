@@ -97,10 +97,14 @@ def compatibility(before, after):
     partition = before.get("confirmed_partition") == after.get("confirmed_partition")
     if not partition:
         notes.append("已确认共享划分不同，容量与可用量口径不同")
+    ld_a, ld_b = (report.get("metadata", {}).get("inputs", {}).get("ld", {}).get("sha256")
+                  for report in (before, after))
+    if ld_a != ld_b:
+        notes.append("链接脚本指纹不同，核对容量与归属口径" if ld_a and ld_b else "有一侧缺少链接脚本身份")
     for side, r in (("基线", before), ("当前", after)):
         if not r.get("complete", True):
             notes.append(f"{side}报告统计不完整（存在 error 级诊断）")
-    return dict(chip_equal=chip, partition_equal=partition, comparable=chip and partition, notes=notes)
+    return dict(chip_equal=chip, partition_equal=partition, comparable=chip and partition and (not ld_a or not ld_b or ld_a == ld_b), notes=notes)
 
 
 def diff_changes(old, new):

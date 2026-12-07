@@ -8,31 +8,36 @@ import json
 
 
 def ctx_name(ctx):
+    if isinstance(ctx, str):
+        return ctx
     return "Thread mode" if ctx == 0 else f"Exception {ctx}" + (f" (IRQ{ctx - 16})" if ctx >= 16 else "")
 
 
 def export(profile):
+    if profile.get("execution_model") and "intervals" in profile:
+        return export_cpu(profile)
     hz = profile["clock_hz"]
     times = [c["begin"] for c in profile["calls"] if c.get("begin") is not None] + \
             [c["end"] for c in profile["calls"] if c.get("end") is not None]
-    t0 = min(times) if times else 0
+    t0 = profile.get("t0", min(times) if times else 0)
     us = lambda t: (t - t0) * 1e6 / hz
     ctxs = sorted({c["ctx"] for c in profile["calls"]} | {m["ctx"] for m in profile["marks"]})
+    tids = {ctx: ctx if isinstance(ctx, int) else i + 1 for i, ctx in enumerate(ctxs)}
     ev = [dict(ph="M", pid=1, tid=0, name="process_name", args=dict(name=f"MCU ({profile['source']})"))]
     for ctx in ctxs:
-        ev.append(dict(ph="M", pid=1, tid=ctx, name="thread_name", args=dict(name=ctx_name(ctx))))
-        ev.append(dict(ph="M", pid=1, tid=ctx, name="thread_sort_index", args=dict(sort_index=ctx)))
+        ev.append(dict(ph="M", pid=1, tid=tids[ctx], name="thread_name", args=dict(name=ctx_name(ctx))))
+        ev.append(dict(ph="M", pid=1, tid=tids[ctx], name="thread_sort_index", args=dict(sort_index=tids[ctx])))
     for c in profile["calls"]:
         if c["complete"]:
-            ev.append(dict(ph="X", pid=1, tid=c["ctx"], name=c["zone"], ts=round(us(c["begin"]), 3),
+            ev.append(dict(ph="X", pid=1, tid=tids[c["ctx"]], name=c["zone"], ts=round(us(c["begin"]), 3),
                            dur=round(us(c["end"]) - us(c["begin"]), 3),
-                           args=dict(exclusive_us=round(c["exclusive"] * 1e6 / hz, 3), preempted_us=round(c["preempted"] * 1e6 / hz, 3))))
+                           args=dict(exclusive_us=round(c["exclusive"] * 1e6 / hz, 3), preempted_us=round(c["preempted"] * 1e6 / hz, 3) if c["preempted"] is not None else None)))
         else:
             t = c["begin"] if c.get("begin") is not None else c["end"]
-            ev.append(dict(ph="i", s="t", pid=1, tid=c["ctx"], name=f"incomplete {c['zone']}", ts=round(us(t), 3),
+            ev.append(dict(ph="i", s="t", pid=1, tid=tids[c["ctx"]], name=f"incomplete {c['zone']}", ts=round(us(t), 3),
                            args=dict(reason=c["reason"])))
     for m in profile["marks"]:
-        ev.append(dict(ph="i", s="t", pid=1, tid=m["ctx"], name=m["zone"], ts=round(us(m["t"]), 3)))
+        ev.append(dict(ph="i", s="t", pid=1, tid=tids[m["ctx"]], name=m["zone"], ts=round(us(m["t"]), 3)))
     total = 0
     for o in profile["overflows"]:
         total += o["dropped"]
@@ -41,6 +46,27 @@ def export(profile):
     ev.sort(key=lambda e: (e.get("ts", -1), e["ph"] != "M"))
     return dict(traceEvents=ev, displayTimeUnit="ns",
                 metadata=dict(model=profile["model"], source=profile["source"], clock_hz=hz, t0_cycles=t0))
+
+
+def export_cpu(profile):
+    """Single-track trace for the exact mutually exclusive intervals."""
+    t0 = profile["t0"]
+    events = [
+        dict(ph="M", pid=1, tid=0, name="process_name",
+             args=dict(name=f"{profile['project']} · {profile['experiment']}")),
+        dict(ph="M", pid=1, tid=1, name="thread_name", args=dict(name="CPU 0 · Exclusive execution")),
+    ]
+    events.extend(dict(ph="X", pid=1, tid=1, cat=row["kind"], name=row["name"],
+                       ts=row["start_us"]-t0, dur=row["end_us"]-row["start_us"],
+                       args=dict(context=row["context"], kind=row["kind"], call=row.get("call")))
+                  for row in profile["intervals"])
+    events.extend(dict(ph="i", s="t", pid=1, tid=1, name="Incomplete call",
+                       ts=call["begin"]-t0, args=dict(zone=call["zone"], reason=call["reason"]))
+                  for call in profile["calls"] if not call["complete"])
+    metadata = {k:profile.get(k) for k in ("model","project","experiment","build","input_sha256",
+                                           "source","clock_domain","quality","problems")}
+    metadata.update(t0_cycles=t0, t0_us=t0, window={k:profile["cpu"][k] for k in ("start_us","end_us")})
+    return dict(traceEvents=events, displayTimeUnit="ns", metadata=metadata)
 
 
 def dumps(trace):

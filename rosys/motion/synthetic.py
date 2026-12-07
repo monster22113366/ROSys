@@ -26,7 +26,7 @@ LEGS = ("LF", "RF", "LB", "RB")
 TROT_OFFSET = {"LF": 0.0, "RB": 0.0, "RF": 0.5, "LB": 0.5}     # app_legs.c app_legs_trot_phase
 
 
-def generate(out, schema_source, seconds=12.0, seed=7, robot=None, hz=50.0, start_us=5_000_000):
+def generate(out, schema_source, seconds=12.0, seed=7, robot=None, hz=50.0, start_us=5_000_000, scenario="legacy"):
     out = Path(out)
     if out.exists():
         raise FileExistsError(f"输出目录已存在: {out}")
@@ -48,11 +48,18 @@ def generate(out, schema_source, seconds=12.0, seed=7, robot=None, hz=50.0, star
     legs_rows, imu_rows, motor_rows = [], [], []
     gap = (int(4.0 * hz), int(4.3 * hz))
     imu_out = (int(7.0 * hz), int(7.4 * hz))
+    last_motor = {}
     for k in range(n):
         t = k * dt
         zeroed = t >= 1.0
+        steady = scenario == "legacy"
+        moving = steady or 8 <= t < seconds-4
+        rise = min(1, max(0, (t-1)/3)) if not steady else 1
+        amplitude = min(1, max(0, (t-8)/2), max(0, (seconds-4-t)/2)) if not steady else 1
+        if scenario == "fault" and 2 <= t < 3:
+            zeroed = False
         clock = ((t - 1.0) / period) % 1.0 if zeroed else 0.0
-        row = dict(cmd=3 if zeroed else 0, mode=3 if zeroed else 0, zero_req=0, zeroed=int(zeroed), fault=0,
+        row = dict(cmd=3 if zeroed else 0, mode=(3 if moving else 2) if zeroed else 0, zero_req=0, zeroed=int(zeroed), fault=0,
                    stand_x=stand_x, stand_z=z0, kp_x=600, kp_z=1200, kd_x=20, kd_z=30, ff_z=32.6, hold_kp=15,
                    hold_kd=0.3, tau_max=15, period=period, stride=stride, height=height, att_kp=0, att_ki=0,
                    att_kd=0, att_dz_max=0.04)
@@ -62,7 +69,8 @@ def generate(out, schema_source, seconds=12.0, seed=7, robot=None, hz=50.0, star
             row[f"dz.{leg}"] = 0.0
             row[f"trot_phase.{leg}"] = phase
             if zeroed:
-                fx, fz = fw.trot_foot(stride, height, z0, apex, phase)
+                fx, fz = fw.trot_foot(stride * amplitude, height * amplitude, z0, apex, phase)
+                fz = z0 + (fz-z0)*amplitude - .07*(1-rise)
                 ref = (fx + stand_x, fz)
                 err = (0.004 * math.sin(2 * math.pi * (t * 1.7 + LEGS.index(leg) / 4)),
                        0.003 * math.cos(2 * math.pi * (t * 1.3 + LEGS.index(leg) / 4)))
@@ -85,15 +93,30 @@ def generate(out, schema_source, seconds=12.0, seed=7, robot=None, hz=50.0, star
                 key = f"{leg}_{name}"
                 motor[key] = pos0[key] + signs[leg][j] * (qa[j] - fold[j]) * gear / (2 * math.pi)
         stamp = start_us + round(t * 1e6)
-        if not (gap[0] <= k < gap[1]):
-            legs_rows.append((INVALID_TIME if k == int(9.5 * hz) else stamp, k, row))
-        imu_ok = not (imu_out[0] <= k < imu_out[1])
+        fault = scenario in ("legacy", "fault")
+        if not (fault and gap[0] <= k < gap[1]):
+            legs_rows.append((INVALID_TIME if fault and k == int(9.5 * hz) else stamp, k, row))
+        imu_ok = not (fault and imu_out[0] <= k < imu_out[1])
         roll = 0.03 * math.sin(2 * math.pi * t / period) if zeroed else 0.0
         pitch = 0.02 * math.sin(2 * math.pi * t / period + 1.0) if zeroed else 0.0
+        if scenario != "legacy":
+            roll += rng.uniform(-.0015,.0015)
+            pitch += rng.uniform(-.001,.001)
+        if scenario == "fault" and 1.5 < t < 1.7:
+            roll = float("nan")
         imu_rows.append((stamp + 7000, k, dict(init_err=0, kf_r=0.001, roll=roll, pitch=pitch, ok=int(imu_ok), count=k * 10,
                                                **{f"gyro.{a}": 0.0 for a in "xyz"}, **{f"gyro_raw.{a}": 0.0 for a in "xyz"},
                                                **{"acc.x": 0.0, "acc.y": 0.0, "acc.z": 9.81})))
-        motor_rows.append((stamp + 3000, k, {**{f"fb.pos.{m}": v for m, v in motor.items()}}))
+        motor_values = {f"fb.pos.{m}": v for m, v in motor.items()}
+        for motor_id, motor_pos in motor.items():
+            prev = last_motor.get(motor_id, motor_pos)
+            leg, joint = motor_id.split("_")
+            tau = row[f"tau.{leg}.{joint}"]
+            motor_values.update({f"fb.vel.{motor_id}": (motor_pos-prev)/dt, f"fb.rotor_pos.{motor_id}": motor_pos,
+                                 f"fb.rotor_vel.{motor_id}": (motor_pos-prev)/dt, f"rotor_valid.{motor_id}": int(zeroed),
+                                 f"fb.torque.{motor_id}": tau*.90 + rng.uniform(-.03,.03), f"target.{motor_id}": tau})
+        last_motor = motor
+        motor_rows.append((stamp + 3000, k, motor_values))
     out.mkdir(parents=True)
     (out / "data").mkdir()
     shutil.copyfile(schema_source, out / "schema.json")

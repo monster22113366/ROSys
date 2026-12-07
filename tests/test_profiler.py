@@ -165,8 +165,10 @@ class Profiler(unittest.TestCase):
         self.assertEqual(p["problems"]["packet_discontinuity"], 1)
         self.assertEqual(p["calls"][0]["inclusive"], 125)
         self.assertTrue(p["calls"][0]["complete"])
-        self.assertEqual(p["clock_sync"]["points"], 2)
-        self.assertEqual(p["clock_sync"]["first"], {"t": 100, "external_us": 1000})
+        self.assertIsNone(p["clock_sync"])
+        self.assertEqual(p["problems"]["orphan_clock"], 1)
+        self.assertEqual(p["problems"]["orphan_clock_data"], 1)
+        self.assertEqual(len(p["clock_anchors"]), 2)
 
     def test_perfetto_export_shape(self):
         p = analyze(decode(self.stream)["records"], ZONES, 100_000_000, "host-simulated")

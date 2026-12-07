@@ -7,12 +7,14 @@ grid; raw signals are never thinned (the viewer only downsamples for display).
 import hashlib
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 
 from rosys import __version__
 from .capture import read_capture
-from .pose import PoseModel
+from .kinematics import ik
+from .pose import PoseModel, euler_zyx_quat
 from .robot import load_robot
 from .state import LEGS, has_rotor_fields, replay_source, rotor_valid_column
 
@@ -55,76 +57,185 @@ def _signals(capture):
                     if modern and field in ("fb.pos", "fb.vel"):
                         continue
                     values = series.values[column]
+                    flag = ("zeroed" if group == "legs" and kind != "state" else
+                            "ok" if group == "imu" and kind == "measured" else None)
+                    if flag:
+                        out.append(dict(group=group, name=column + " (raw)", kind="diagnostic", unit=meta.get("unit") or unit,
+                                        values=[_round(v) for v in values]))
+                        mask = np.asarray(series.values.get(flag, np.zeros(len(values)))) == 1
+                        if group == "imu" and field in ("roll", "pitch"):
+                            for axis in ("roll", "pitch"):
+                                mask &= np.isfinite(series.values.get(axis, np.full(len(values), np.nan)))
+                        values = np.where(mask, values, np.nan)
                     if group == "motor_shs" and field in ("fb.rotor_pos", "fb.rotor_vel"):
                         motor = column.rsplit(".", 1)[-1]
                         valid = rotor_valid_column(series.values, motor)
                         values = [None] * len(values) if valid is None else np.where(series.values[valid] == 1, values, np.nan)
-                    out.append(dict(group=group, name=column, kind=kind, unit=meta.get("unit") or unit,
+                    label = "synthetic-feedback" if kind == "measured" and capture["synthetic"] else kind
+                    out.append(dict(group=group, name=column, kind=label, unit=meta.get("unit") or unit,
                                     values=[_round(v) for v in values]))
     return out
 
 
+class Renderer:
+    """Same observation-state and pose adapter for live and replay consumers."""
+
+    def __init__(self, robot_path=None):
+        config = json.loads(Path(robot_path).read_text()) if robot_path else {}
+        if not isinstance(config,dict):
+            raise ValueError("模型描述须为 JSON 对象")
+        self.rigid = config if config.get("model") == "rosys.rigid/1" else None
+        if self.rigid:
+            for name,mapping in [("actual",config),("target",config.get("target"))]:
+                if mapping is None:
+                    continue
+                if not isinstance(mapping,dict) or any(not isinstance(mapping.get(k),str) or not mapping[k].strip() for k in ("source_group","roll","pitch")):
+                    raise ValueError(f"{name} 映射需要 source_group、roll、pitch")
+                if mapping.get("unit","rad") not in ("rad","deg") or not isinstance(mapping.get("valid"),(str,type(None))):
+                    raise ValueError(f"{name} 映射的单位或有效性字段无效")
+            if not isinstance(config.get("size"),list) or len(config["size"])!=3 or any(type(v) not in (float,int) or not 0<v<10 for v in config["size"]):
+                raise ValueError("刚体尺寸无效")
+            if not isinstance(config.get("name"),str) or not config["name"].strip() or not isinstance(config.get("height"),(int,float)) or not math.isfinite(config["height"]):
+                raise ValueError("刚体需要名称和有限的根高度")
+            if not isinstance(config.get("rgba"),list) or len(config["rgba"])!=4 or any(type(v) not in (int,float) or not 0<=v<=1 for v in config["rgba"]):
+                raise ValueError("刚体颜色须为四个 0–1 RGBA 数值")
+            self.robot = dict(name=config["name"], disclaimer="固定根位置；姿态由信号映射恢复。",
+                              frames=dict(world="右手系，+Z 向上，长度 m，角度 rad"), legs=[], sources={})
+            self.scene = dict(bodies=[config["name"]], geoms=[dict(name="body", body=0, type="box", size=config["size"],
+                pos=[0,0,0], quat=[1,0,0,0], rgba=config["rgba"])],
+                mjcf_sha256=hashlib.sha256(Path(robot_path).read_bytes()).hexdigest())
+            self.groups={config["source_group"]}
+            if config.get("target"):
+                self.groups.add(config["target"]["source_group"])
+            for key in ("vectors","curves"):
+                rows=config.get(key,[])
+                if not isinstance(rows,list) or len(rows)>24:
+                    raise ValueError(f"{key} 须为最多 24 项的配置列表")
+                for row in rows:
+                    if not isinstance(row,dict) or any(not isinstance(row.get(k),str) or not row[k].strip() for k in ("name","source_group","unit")):
+                        raise ValueError(f"{key} 须配置 name、source_group 和 unit")
+                    fields=row.get("fields") if key=="vectors" else [row.get("field")]
+                    if not isinstance(fields,list) or len(fields)!=(3 if key=="vectors" else 1) or not all(isinstance(v,str) and v.strip() for v in fields):
+                        raise ValueError(f"{key} 的字段映射格式无效")
+                    if key=="vectors" and (row.get("frame","world") not in ("world","local") or
+                            not isinstance(row.get("scale"),(float,int)) or not 0 < row["scale"] <= 10):
+                        raise ValueError("矢量需要正的显示比例 scale，坐标系应为 world 或 local")
+            self.scene["vectors"]=[dict(name=v["name"],unit=v["unit"],scale=v["scale"],frame=v.get("frame","world"))
+                                   for v in config.get("vectors",[])]
+            self.groups.update(v["source_group"] for v in config.get("vectors",[]))
+        else:
+            robot = self.spec = load_robot(robot_path)
+            self.model = model = PoseModel(robot)
+            self.robot = dict(name=robot["name"], disclaimer=robot["disclaimer"], sources=robot["sources"],
+                              frames=robot["frames"], legs=[leg["name"] for leg in robot["legs"]],
+                              kinematics={k: robot["kinematics"][k] for k in ("formula", "l1", "l2", "q_fold")})
+            self.scene = dict(bodies=model.bodies, geoms=model.geoms(), mjcf_sha256=hashlib.sha256(model.xml.encode()).hexdigest())
+            self.groups={"legs","imu"}
+
+    def sample(self, source, t):
+        if not self.rigid:
+            return self.frame(source.sample(t))
+        att,status=source.mapped_attitude(t,self.rigid)
+        target,_=source.mapped_attitude(t,self.rigid["target"]) if self.rigid.get("target") else (None,None)
+        vectors=[source.mapped_values(t,row,row["fields"])[0] for row in self.rigid.get("vectors",[])]
+        return self.frame(dict(attitude=att, attitude_status=status, target=target,vectors=vectors))
+
+    def frame(self, state):
+        att = state.get("attitude")
+        if self.rigid:
+            pose = [0,0,self.rigid["height"],*euler_zyx_quat(*(att or (0,0)))]
+            return dict(poses=[_round(v,5) for v in pose], q_status=[], attitude=state["attitude_status"],
+                        mode=None, feet_ref=[], feet_fw=[], force=[],
+                        vectors=state.get("vectors",[]),
+                        target_pose=[0,0,self.rigid["height"],*euler_zyx_quat(*state["target"])] if state.get("target") else None)
+        specs = self.spec["legs"]
+        q = {leg["name"]: state["legs"][leg["name"]]["q"] for leg in specs}
+        valid = self.model.evaluate(q, *(att or (0.0, 0.0)))
+        base = self.model.data.xpos[1], self.model.data.xquat[1]
+        refs, fws, fs, statuses = [], [], [], []
+        for spec in specs:
+            entry = state["legs"][spec["name"]]
+            statuses.append(entry["q_status"] if entry["q"] is None or valid[spec["name"]] else "unknown:kinematic-domain")
+            for target, value in ((refs, entry["p_ref"]), (fws, entry["p"])):
+                if value and all(v is not None and math.isfinite(v) for v in value):
+                    local = (spec["hip"][0]+value[0], spec["hip"][1], spec["hip"][2]-value[1])
+                    world = _rotate(base[1], local)
+                    target.extend(_round(base[0][i]+world[i],5) for i in range(3))
+                else:
+                    target.extend([None]*3)
+            f = entry["f"]
+            fs.extend((_round(v,4) for v in _rotate(base[1],(f[0],0,-f[1])))
+                      if f and all(v is not None and math.isfinite(v) for v in f) else [None]*3)
+        pose = [_round(v,5) for v in self.model.body_poses().ravel()]
+        targets = {}
+        for spec in specs:
+            name = spec["name"]
+            ref = state["legs"][name]["p_ref"]
+            if ref and all(v is not None and math.isfinite(v) for v in ref):
+                targets[name] = ik(self.model.g, *ref)
+        target_pose = None
+        if len(targets) == len(specs) and all(v is not None for v in targets.values()):
+            if all(self.model.evaluate(targets, *(att or (0,0))).values()):
+                target_pose = [_round(v,5) for v in self.model.body_poses().ravel()]
+        return dict(poses=pose, q_status=statuses, target_pose=target_pose,
+                    attitude=state["attitude_status"], mode=_round(state["mode"]), feet_ref=refs, feet_fw=fws, force=fs)
+
+
 def build_trace(capture_path, robot_path=None, max_frames=20000):
     capture = read_capture(capture_path)
-    robot = load_robot(robot_path)
-    model = PoseModel(robot)
+    renderer = Renderer(robot_path)
     source = replay_source(capture)
-    stamps = sorted({float(t) for name in ("legs", "imu") if name in capture["groups"]
-                     for t in capture["groups"][name].valid_t})
+    stamps = sorted({float(t) for name in renderer.groups if name in capture["groups"]
+                     for t in capture["groups"][name].valid_t if math.isfinite(t)})
     if not stamps:
-        raise ValueError("实验中没有带有效时间戳的 Legs/IMU 样本")
+        raise ValueError("实验中没有与模型映射匹配的有效时间戳")
     thinned = len(stamps) > max_frames
     if thinned:
         stamps = list(np.linspace(stamps[0], stamps[-1], max_frames))
-    poses, q_status, attitude, feet_ref, feet_fw, forces, modes = [], [], [], [], [], [], []
-    counts = dict(measured_q=0, unknown_q=0, measured_attitude=0, unknown_attitude=0)
-    for t in stamps:
-        st = source.sample(t)
-        q = {leg: st["legs"][leg]["q"] for leg in LEGS}
-        att = st.get("attitude")
-        model.evaluate(q, *(att or (0.0, 0.0)))
-        base = model.data.xpos[1].copy(), model.data.xquat[1].copy()
-        poses.append([_round(v, 5) for v in model.body_poses().ravel()])
-        q_status.append([st["legs"][leg]["q_status"] for leg in LEGS])
-        attitude.append(st["attitude_status"])
-        counts["measured_q"] += sum(s == "measured" for s in q_status[-1])
-        counts["unknown_q"] += sum(s != "measured" for s in q_status[-1])
-        counts["measured_attitude" if att else "unknown_attitude"] += 1
-        modes.append(st["mode"])
-        refs, fws, fs = [], [], []
-        for spec in robot["legs"]:
-            entry = st["legs"][spec["name"]]
-            for target, value in ((refs, entry["p_ref"]), (fws, entry["p"])):
-                if value and all(v is not None and math.isfinite(v) for v in value):
-                    local = (spec["hip"][0] + value[0], spec["hip"][1], spec["hip"][2] - value[1])
-                    world = _rotate(base[1], local)
-                    target.extend(_round(base[0][i] + world[i], 5) for i in range(3))
-                else:
-                    target.extend([None] * 3)
-            f = entry["f"]
-            if f and all(v is not None and math.isfinite(v) for v in f):
-                # Leg-frame force on ground (x fwd, z down) → body frame (z up) → world.
-                fs.extend(_round(v, 4) for v in _rotate(base[1], (f[0], 0.0, -f[1])))
-            else:
-                fs.extend([None] * 3)
-        feet_ref.append(refs)
-        feet_fw.append(fws)
-        forces.append(fs)
+    frames = [renderer.sample(source,t) for t in stamps]
+    counts = dict(measured_q=sum(s == "measured" for f in frames for s in f["q_status"]),
+                  unknown_q=sum(s != "measured" for f in frames for s in f["q_status"]),
+                  measured_attitude=sum(f["attitude"] == "measured" for f in frames),
+                  unknown_attitude=sum(f["attitude"] != "measured" for f in frames))
+    curve_groups={v["source_group"] for v in renderer.rigid.get("curves",[])} if renderer.rigid else set()
     groups = {name: dict(count=len(s), hz=s.hz, t=[_round(v, 1) for v in s.t],
                          invalid_timestamps=int(np.isnan(s.t).sum()))
-              for name, s in capture["groups"].items() if name in SIGNALS}
+              for name, s in capture["groups"].items() if name in SIGNALS or name in renderer.groups or name in curve_groups}
+    signals=_signals(capture)
+    if renderer.rigid:
+        signals=[]
+        for kind,mapping in (("measured",renderer.rigid),("commanded",renderer.rigid.get("target"))):
+            if not mapping:
+                continue
+            group=mapping["source_group"]
+            if group not in groups:
+                continue
+            for axis in ("roll","pitch"):
+                values=[]
+                for t in groups[group]["t"]:
+                    pair,_=source.mapped_attitude(t,mapping) if t is not None else (None,None)
+                    values.append(_round(pair[axis=="pitch"]) if pair else None)
+                signals.append(dict(group=group,name=axis if kind=="measured" else "target "+axis,kind=kind,unit="rad",values=values))
+        for row in renderer.rigid.get("curves",[]):
+            group=row["source_group"]
+            if group not in groups:
+                continue
+            values=[]
+            for t in groups[group]["t"]:
+                sample,_=source.mapped_values(t,row,[row["field"]]) if t is not None else (None,None)
+                values.append(_round(sample[0]) if sample else None)
+            signals.append(dict(group=group,name=row["name"],kind=row.get("kind","diagnostic"),unit=row["unit"],values=values))
     doc = dict(model=MODEL, tool=__version__,
-               robot=dict(name=robot["name"], disclaimer=robot["disclaimer"], sources=robot["sources"],
-                          frames=robot["frames"], legs=[leg["name"] for leg in robot["legs"]],
-                          kinematics={k: robot["kinematics"][k] for k in ("formula", "l1", "l2", "q_fold")}),
+               robot=renderer.robot,
                capture=dict(name=capture["name"], path=capture["path"], synthetic=capture["synthetic"],
                             schema_fingerprint=capture["schema"]["fingerprint"],
                             elf_sha256=capture["metadata"].get("elf_sha256"),
+                            source=capture["metadata"].get("source", "Synthetic" if capture["synthetic"] else "Measured"),
                             note=capture["metadata"].get("note"), enums=capture["enums"]),
-               scene=dict(bodies=model.bodies, geoms=model.geoms(), mjcf_sha256=hashlib.sha256(model.xml.encode()).hexdigest()),
-               frames=dict(t=[_round(v, 1) for v in stamps], thinned=thinned, poses=poses, q_status=q_status,
-                           attitude=attitude, mode=modes, feet_ref=feet_ref, feet_fw=feet_fw, force=forces),
-               groups=groups, signals=_signals(capture), counts=counts,
+               scene=renderer.scene,
+               frames=dict(t=[_round(v,1) for v in stamps], thinned=thinned,
+                           **{key:[frame[key] for frame in frames] for key in frames[0]}),
+               groups=groups, signals=signals, counts=counts,
                semantics=dict(
                    root="根位置与 yaw 未测量：机身固定在示意高度，yaw=0。",
                    q="关节角仅在 zeroed=1、样本未过期且有限时视为实测；否则为 unknown，腿以折叠位姿虚影绘制。",
@@ -135,6 +246,9 @@ def build_trace(capture_path, robot_path=None, max_frames=20000):
                    tau="tau 是关节力矩命令，不是实测力矩。",
                    rotor="转子角和速度与关节角独立。新版取 fb.rotor_pos / fb.rotor_vel，仅在 rotor_valid=1 时显示；只有旧档用 fb.pos / fb.vel。",
                    stale=f"样本超过该组配置周期 3 倍未更新即视为过期；不插值、不外推。"))
+    if renderer.rigid:
+        doc["semantics"]=dict(root="根位置固定于模型配置，yaw 未映射。",attitude="使用实际和可选目标姿态映射；仅显示有效且未过期的样本。",
+                              stale="样本最多保持三个信号组周期。")
     return doc
 
 

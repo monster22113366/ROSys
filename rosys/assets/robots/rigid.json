@@ -1,0 +1,12 @@
+{
+  "model": "rosys.rigid/1",
+  "name": "刚体姿态",
+  "size": [0.18, 0.12, 0.05],
+  "height": 0.2,
+  "rgba": [0.25, 0.6, 0.85, 1.0],
+  "source_group": "imu",
+  "roll": "roll",
+  "pitch": "pitch",
+  "valid": "ok",
+  "unit": "rad"
+}

@@ -44,9 +44,14 @@ export function Modules({r,open}:{r:Report;open:(f:SymbolFilter)=>void}){
   const sectionTotal=r.sections.filter(s=>s.alloc).reduce((t,s)=>t+s.size,0)
   const unknown=r.contributions.filter(p=>p.kind==='unknown')
   const balanced=root.size+sum('fill')+sum('reserved')===sectionTotal
+  const ranked=useMemo(()=>r.modules.filter(m=>m.kind==='input').slice().sort((a,b)=>b.size-a.size).slice(0,10),[r])
+  const top=ranked[0]?.size??1
   return <section><h2>实际链接贡献 <small>按 MAP 输入行归属；点击叶节点查看该模块的符号</small></h2>
     <p className={balanced?undefined:'bad'}>模块 {bytes(root.size)} B + 填充 {bytes(sum('fill'))} B + 预留 {bytes(sum('reserved'))} B
       {balanced?' = ':' ≠ '}已分配 Section 合计 {bytes(sectionTotal)} B</p>
     {unknown.length>0&&<p>未知归属 {unknown.length} 段：{[...new Set(unknown.map(p=>p.reason))].join('、')}（contested=多个归属竞争，uncovered=MAP 未覆盖）。</p>}
+    {ranked.length>0&&<div className="module-ranking" aria-label="模块占用排行">{ranked.map(m=><div key={moduleKey(m)}
+      title={m.source??m.object??undefined}><button onClick={()=>open({module:moduleKey(m),moduleLabel:moduleLabel(m)})}>{moduleLabel(m)}</button>
+      <span className="module-bar"><i style={{width:100*m.size/top+'%'}}/></span><span>{bytes(m.size)} B</span></div>)}</div>}
     <Branch node={root} open={open}/></section>
 }

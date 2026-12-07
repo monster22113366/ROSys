@@ -1,9 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export FNM_DIR="$PWD/.tools/fnm-data" npm_config_cache="$PWD/.tools/npm-cache"
-fnm_bin="$PWD/.tools/bin/fnm"
 version=$(cat .node-version)
+if [[ -n "${ROSYS_V2_NODE_BIN:-}" ]]; then
+  export PATH="$ROSYS_V2_NODE_BIN:$PATH"
+fi
+export npm_config_cache="${ROSYS_V2_NPM_CACHE:-$PWD/.npm-v2-cache}"
+if command -v node >/dev/null && [[ "$(node --version)" == "v$version" ]]; then
+  exec "$@"
+fi
+export FNM_DIR="$PWD/.tools/fnm-data"
+fnm_bin="$PWD/.tools/bin/fnm"
+if [[ "${ROSYS_V2_OFFLINE:-0}" == 1 && ( ! -x "$fnm_bin" || ! -d "$FNM_DIR/node-versions/v$version" ) ]]; then
+  printf '需要本地 Node %s。可使用 ROSYS_V2_NODE_BIN 指定安装的 bin 目录。\n' "$version" >&2
+  exit 2
+fi
 if [[ ! -x "$fnm_bin" ]]; then
   mkdir -p .tools/bin
   curl --fail --location https://github.com/Schniz/fnm/releases/download/v1.38.1/fnm-linux.zip -o .tools/fnm-linux.zip

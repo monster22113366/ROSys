@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PYTHONDONTWRITEBYTECODE=1 ROSYS_V2_OFFLINE=1
+if [[ -z "${ROSYS_V2_PYTHON:-}" ]]; then
+  bash scripts/setup-v2
+fi
+export ROSYS_V2_PYTHON="${ROSYS_V2_PYTHON:-$PWD/.venv-v2/bin/python}"
+out="${1:-$PWD/evidence/v2/regression}"
+mkdir -p "$out"
+out=$(realpath "$out")
+if [[ -e "$out/summary.json" ]]; then
+  out=$(mktemp -d "$out/recheck.XXXXXX")
+fi
+printf '证据目录 %s\n' "$out"
+"$ROSYS_V2_PYTHON" scripts/v2_regression_plan.py "$out" > "$out/plan.json"
+"$ROSYS_V2_PYTHON" scripts/evidence.py "$out/plan.json" "$out"

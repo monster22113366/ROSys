@@ -1,4 +1,5 @@
-import {useEffect,useMemo,useState} from 'react'
+import {useEffect,useMemo,useRef,useState} from 'react'
+import {useWorkspaceState} from '../shared/WorkspaceState'
 import {bytes,findRegion,guaranteedEnd,hex,lanes,parseAddress,partsOf,moduleLabel} from './model'
 import type {Report,Section,Space} from './types'
 
@@ -7,12 +8,13 @@ const LANE=22, PAGE=24
 const pct=(v:number)=>`${Math.max(0,Math.min(100,v))}%`
 
 export function Layout({r,focus,setFocus,showSymbols}:{r:Report;focus:Focus;setFocus:(f:Focus)=>void;showSymbols:(section:string)=>void}){
-  const [input,setInput]=useState(hex(focus.address)),[scale,zoom]=useState(1),[error,fail]=useState('')
+  const [input,setInput]=useState(hex(focus.address)),[scale,zoom]=useWorkspaceState('address zoom/'+focus.region,1),[error,fail]=useState('')
+  const drag=useRef<{x:number;address:number}|null>(null)
   const [expanded,expand]=useState<number>(),[page,setPage]=useState(0)
   useEffect(()=>setInput(hex(focus.address)),[focus.address])
   const region=r.regions.find(x=>x.name===focus.region)??r.regions[0]
   const windowEnd=region.start+region.max
-  const span=Math.max(64,Math.ceil(region.max/scale))
+  const span=Math.min(region.max,Math.max(64,Math.ceil(region.max/scale)))
   const start=Math.max(region.start,Math.min(windowEnd-span,focus.address-Math.floor(span/2)))
   const end=start+span
   const pos=(s:Section)=>focus.space==='vma'?s.vma:s.lma
@@ -51,7 +53,16 @@ export function Layout({r,focus,setFocus,showSymbols}:{r:Report;focus:Focus;setF
     {error&&<p role="alert">{error}</p>}
     <section>
       <div className="axis"><span>{hex(start)}</span><span>{bytes(span)} B · {scale}× · {region.capacity_status==='unknown'?`容量未确认（保证 ${bytes(region.min)} B，最多 ${bytes(region.max)} B）`:`容量 ${bytes(region.capacity!)} B`}</span><span>{hex(end)}</span></div>
-      <div className="tracks" style={{height:laneCount*LANE+10}}>
+      <div className="tracks" style={{height:laneCount*LANE+10}} onWheel={e=>{
+        const b=e.currentTarget.getBoundingClientRect(),anchor=start+(e.clientX-b.left)/b.width*span
+        const next=Math.max(1,Math.min(region.max/Math.min(64,region.max),scale*(e.deltaY<0?1.5:1/1.5)))
+        zoom(next);jump(Math.min(windowEnd-1,Math.floor(anchor)),focus.space)
+      }} onPointerDown={e=>{if(e.target!==e.currentTarget)return
+        drag.current={x:e.clientX,address:focus.address};e.currentTarget.setPointerCapture(e.pointerId)
+      }} onPointerMove={e=>{if(!drag.current)return
+        const delta=(drag.current.x-e.clientX)/e.currentTarget.clientWidth*span
+        jump(Math.max(region.start,Math.min(windowEnd-1,Math.floor(drag.current.address+delta))),focus.space)
+      }} onLostPointerCapture={()=>{drag.current=null}}>
         {shade&&<div className="unknown-capacity" style={shade} title={region.capacity_status==='unknown'?'该范围是否存在取决于未确认的共享划分':'超出已确认容量'}/>}
         {placed.map(({item:s,lane})=>{const a=Math.max(start,pos(s)!),b=Math.min(end,pos(s)!+s.size)
           return <button key={s.id} title={`${s.name} ${hex(pos(s))} ${bytes(s.size)} B`} aria-label={'展开 '+s.name}
