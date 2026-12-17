@@ -1,0 +1,184 @@
+{
+  "version": 1,
+  "control_hz": 500,
+  "axes": {},
+  "enums": {
+    "dwt": {
+      "0": "UNINITIALIZED",
+      "1": "READY",
+      "2": "NO_CLOCK",
+      "3": "TRACE_DISABLED",
+      "4": "NO_CYCCNT",
+      "5": "ENABLE_FAILED",
+      "6": "STALLED"
+    }
+  },
+  "notes": {
+    "array_order": "Row-major; last named axis varies fastest.",
+    "coordinates": "IMU +x forward +y left +z up; roll left up, pitch nose down. Legs use hip origins, +x forward +z down.",
+    "motor_mapping": "SHS array order follows motor axis. CAN1 nodes 1..4 LF knee/hip then RF knee/hip; CAN2 nodes 1..4 LB knee/hip then RB knee/hip. QZB CAN3 nodes 1..4 LF/RF/LB/RB.",
+    "invalid": "UINT64_MAX timestamp when DWT unavailable. On DWT failure Ctrl durations and overrun_count are all-bits-one. Zero feedback may be unobserved; use status and rx_count; diagnostic feedback is latest received, not necessarily newly polled.",
+    "producer": "Single TIM6 FIFO; MCU timestamp is the snapshot time. Ctrl fields describe the preceding completed control tick."
+  },
+  "groups": [
+    {
+      "id": 0,
+      "name": "system",
+      "enabled": true,
+      "hz": 1,
+      "fields": [
+        {
+          "name": "schema_tag",
+          "type": "u64",
+          "axes": [],
+          "enabled": true,
+          "unit": "id",
+          "meaning": "First 64 bits of canonical effective schema SHA-256, big-endian integer",
+          "source": "telemetry_system.schema_tag"
+        },
+        {
+          "name": "firmware_crc",
+          "type": "u32",
+          "axes": [],
+          "enabled": true,
+          "unit": "crc32",
+          "meaning": "IEEE CRC32 of ELF flash load image including initialized data",
+          "source": "telemetry_system.firmware_crc"
+        },
+        {
+          "name": "version",
+          "type": "u8",
+          "axes": [],
+          "enabled": true,
+          "unit": "version",
+          "meaning": "Wire protocol major version",
+          "source": "telemetry_system.version"
+        },
+        {
+          "name": "dwt_status",
+          "type": "u8",
+          "axes": [],
+          "enabled": true,
+          "unit": "enum",
+          "meaning": "DWT initialization result; timestamps invalid unless READY",
+          "enum": "dwt",
+          "source": "telemetry_system.dwt_status"
+        },
+        {
+          "name": "attempts",
+          "type": "u32",
+          "axes": [
+            "group"
+          ],
+          "enabled": true,
+          "unit": "count",
+          "meaning": "Sample attempts (next sequence)",
+          "source": "telemetry_system.attempts[]"
+        },
+        {
+          "name": "queue_drop",
+          "type": "u32",
+          "axes": [
+            "group"
+          ],
+          "enabled": true,
+          "unit": "count",
+          "meaning": "Whole snapshots rejected by full queue",
+          "source": "telemetry_system.queue_drop[]"
+        },
+        {
+          "name": "rtt_drop",
+          "type": "u32",
+          "axes": [
+            "group"
+          ],
+          "enabled": true,
+          "unit": "count",
+          "meaning": "Whole frames skipped by RTT",
+          "source": "telemetry_system.rtt_drop[]"
+        },
+        {
+          "name": "sent",
+          "type": "u32",
+          "axes": [
+            "group"
+          ],
+          "enabled": true,
+          "unit": "count",
+          "meaning": "Whole frames copied to Up 0",
+          "source": "telemetry_system.sent[]"
+        },
+        {
+          "name": "queue_peak",
+          "type": "u8",
+          "axes": [
+            "group"
+          ],
+          "enabled": true,
+          "unit": "slots",
+          "meaning": "Maximum pending snapshots in owning queue",
+          "source": "telemetry_system.queue_peak[]"
+        },
+        {
+          "name": "sample_max_cycles",
+          "type": "u32",
+          "axes": [
+            "group"
+          ],
+          "enabled": true,
+          "unit": "cycles",
+          "meaning": "Maximum sampling hook cycles including due check, snapshot and publication; current System hook appears next period",
+          "source": "telemetry_system.sample_max_cycles[]"
+        },
+        {
+          "name": "clock_hz",
+          "type": "u32",
+          "axes": [],
+          "enabled": true,
+          "unit": "Hz",
+          "meaning": "DWT clock at initialization, zero if unavailable",
+          "source": "telemetry_system.clock_hz"
+        },
+        {
+          "name": "isr_pending",
+          "type": "u8",
+          "axes": [],
+          "enabled": true,
+          "unit": "slots",
+          "meaning": "TIM6 queue depth before reserving this System slot",
+          "source": "telemetry_system.isr_pending"
+        },
+        {
+          "name": "up_free",
+          "type": "u16",
+          "axes": [],
+          "enabled": true,
+          "unit": "bytes",
+          "meaning": "Up 0 free space observed at initialization or immediately after the last main-loop write",
+          "source": "telemetry_system.up_free"
+        },
+        {
+          "name": "encode_drop",
+          "type": "u32",
+          "axes": [],
+          "enabled": true,
+          "unit": "frames",
+          "meaning": "Frames discarded on encoder length mismatch",
+          "source": "telemetry_system.encode_drop"
+        }
+      ],
+      "owner": "cycle_end",
+      "when": null,
+      "headers": [
+        "telemetry_system.h"
+      ]
+    }
+  ],
+  "tasks": [
+    {
+      "name": "tick",
+      "div": 1,
+      "when": null
+    }
+  ]
+}

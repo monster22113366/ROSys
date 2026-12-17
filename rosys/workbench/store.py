@@ -31,7 +31,7 @@ def _files(src):
                 yield path
 
 
-def export_directory(src, kind, target, profile_sha256=None):
+def export_directory(src, kind, target, profile_sha256=None, *, metadata=None):
     manifest = dict(model="rosys.export/1", kind=kind, name=src.name, profile_sha256=profile_sha256, files={})
     target = Path(target)
     fd, tmp = tempfile.mkstemp(prefix=".export-", dir=target.parent)
@@ -40,8 +40,12 @@ def export_directory(src, kind, target, profile_sha256=None):
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as archive:
             for path in _files(src):
                 rel = path.relative_to(src).as_posix()
-                manifest["files"][rel] = _sha(path)
-                archive.write(path, f"{src.name}/{rel}")
+                if rel=="metadata.json" and metadata is not None:
+                    manifest["files"][rel]=hashlib.sha256(metadata).hexdigest()
+                    archive.writestr(f"{src.name}/{rel}",metadata)
+                else:
+                    manifest["files"][rel] = _sha(path)
+                    archive.write(path, f"{src.name}/{rel}")
             archive.writestr("MANIFEST.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         Path(tmp).replace(target)
     finally:
@@ -119,6 +123,47 @@ class Store:
             ledger.setdefault(self._key(kind,name),{})["owned"]=self._identity(directory)
             self._publish(ledger)
 
+    def owns(self,kind,name):
+        directory=self.path(kind,name)
+        with INDEX_LOCK:
+            entry=self._ledger().get(self._key(kind,name),{})
+            return entry.get("owned")==self._identity(directory)
+
+    def _archive_owned(self,entry,path):
+        if not path.is_file() or path.is_symlink():
+            return False
+        identity=self._identity(path)
+        return identity in (entry.get("archive"),entry.get("archive_pending"))
+
+    def archive_current(self, directory):
+        with INDEX_LOCK:
+            entry=self._ledger().get(self._key("captures",directory.name),{})
+            return (entry.get("owned")==self._identity(directory) and
+                    self._archive_owned(entry,directory.with_name(directory.name+".zip")))
+
+    def commit_capture_archive(self,directory,metadata,profile_sha256):
+        kind,name="captures",directory.name
+        target=directory.with_name(name+".zip")
+        if self.path(kind,name)!=directory:
+            raise PermissionError("采集归档路径与实验不匹配")
+        with INDEX_LOCK:
+            ledger=self._ledger()
+            entry=ledger.get(self._key(kind,name),{})
+            if entry.get("owned")!=self._identity(directory):
+                raise PermissionError("采集目录缺少归属记录")
+            if (target.exists() or target.is_symlink()) and not self._archive_owned(entry,target):
+                raise PermissionError("同名归档已有外部文件，已保留")
+            if self._archive_owned(entry,target):
+                entry["archive"]=self._identity(target)
+            with tempfile.TemporaryDirectory(prefix=".rosys-archive-",dir=target.parent) as tmp:
+                staged=Path(tmp)/target.name
+                export_directory(directory,kind,staged,profile_sha256,metadata=metadata)
+                entry["archive_pending"]=self._identity(staged)
+                self._publish(ledger)
+                staged.replace(target)
+                entry["archive"]=entry.pop("archive_pending")
+                self._publish(ledger)
+
     def rename(self,kind,name,label):
         self.path(kind,name)
         if not isinstance(label,str) or not label.strip() or len(label)>180 or any(ord(c)<32 for c in label):
@@ -147,7 +192,7 @@ class Store:
                 if delete and (path/"metadata.json").is_symlink():
                     raise PermissionError("实验包含外链元数据")
                 archive=path.with_name(name+".zip")
-                safe_archive=archive if archive.is_file() and not archive.is_symlink() and entry.get("archive")==self._identity(archive) else None
+                safe_archive=archive if self._archive_owned(entry,archive) else None
                 pending[key]=(path,safe_archive)
             bytes_total=0
             staged=[]
@@ -175,17 +220,6 @@ class Store:
             for temp,_ in staged:
                 shutil.rmtree(temp)
             return dict(removed=len(pending),deleted=delete,bytes_released=bytes_total)
-
-    def mark_archive(self,kind,name):
-        path=self._dir(kind,name)
-        archive=path.with_name(name+".zip")
-        if archive.is_file() and not archive.is_symlink():
-            with INDEX_LOCK:
-                ledger=self._ledger()
-                entry=ledger.get(self._key(kind,name))
-                if entry and entry.get("owned")==self._identity(path):
-                    entry["archive"]=self._identity(archive)
-                    self._publish(ledger)
 
     def _dir(self, kind, name):
         if kind not in KINDS:
@@ -229,7 +263,7 @@ class Store:
                 meta_bytes = sizes.get("metadata.json", 0)
                 managed=entry.get("owned")==self._identity(directory)
                 archive_bytes=archive.stat().st_size if archive.is_file() and not archive.is_symlink() else None
-                managed_archive=archive_bytes if archive_bytes is not None and entry.get("archive")==self._identity(archive) else 0
+                managed_archive=archive_bytes if self._archive_owned(entry,archive) else 0
                 out.append(dict(kind=kind, name=directory.name, label=entry.get("label"),
                                 managed=managed, managed_bytes=total+managed_archive if managed else 0,
                                 files=sorted(sizes), file_sizes=sizes, bytes=total,

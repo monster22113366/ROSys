@@ -31,3 +31,11 @@ Demo 使用 Synthetic 与 Static Analysis 数据。G3 由用户完成。真实 M
 ## ROSys V2.1
 
 启动离线工作台使用 `bash scripts/start-v21`，默认端口 8771。V2.1 独立验收、架构和整改追踪见 [docs/v21/ACCEPTANCE.md](docs/v21/ACCEPTANCE.md)、[docs/v21/ARCHITECTURE.md](docs/v21/ARCHITECTURE.md) 和 [docs/v21/G3_MATRIX.md](docs/v21/G3_MATRIX.md)。
+
+## ROSys V2.2
+
+使用 `bash scripts/start-v22 --new` 启动独立 Mock 工作台，默认地址为 `http://127.0.0.1:8772/`。首次打开使用终端打印的本地启动链接。通用 CMake 工程接入、复验与证据路径见 [V2.2 验收手册](docs/v22/ROSys_V2.2_Acceptance_Manual.md)、[架构与接口](docs/v22/ARCHITECTURE.md)及 [G5 整改矩阵](docs/v22/ROSys_V2.2_G5_Remediation_Matrix.md)。
+
+## ROSys V2.3
+
+`bash scripts/start-v23 --new` 启动独立 Mock 工作台，默认地址为 `http://127.0.0.1:8773/`。使用本机终端打印的完整链接首次登录。工具包版本迁移、CMake 构建与 G6 剩余问题的复验方法见 [V2.3 验收手册](docs/v23/ROSys_V2.3_Acceptance_Manual.md)。

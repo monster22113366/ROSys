@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(board_sample LANGUAGES C)
+enable_testing()
+add_library(board_config INTERFACE)
+target_compile_definitions(board_config INTERFACE BOARD_FAMILY=22)
+add_subdirectory(firmware)

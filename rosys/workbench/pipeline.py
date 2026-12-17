@@ -171,7 +171,7 @@ class Subscriber:
 
 
 class CaptureSession:
-    def __init__(self, directory, schema_path, tools_dir, source, meta, session_class=None):
+    def __init__(self, directory, schema_path, tools_dir, source, meta, session_class=None, *, store=None):
         self.dir = Path(directory)
         schema_bytes = Path(schema_path).read_bytes()
         self.schema = json.loads(schema_bytes)
@@ -182,6 +182,9 @@ class CaptureSession:
         self.names = {g["id"]: g["name"] for g in self.schema["groups"]}
         self.dir.mkdir(parents=True, exist_ok=False)
         (self.dir / "schema.json").write_bytes(schema_bytes)
+        self.store=store
+        if store:
+            store.mark_managed("captures",self.dir.name)
         if self.session_class:
             source.directory = self.dir
         self.stop_event = threading.Event()
@@ -190,6 +193,7 @@ class CaptureSession:
         self.done = threading.Event()
         self.raw = (self.dir / "raw.bin").open("xb")
         self.bytes_received = 0
+        self.time_origin_us = None
         self.frames = Counter()
         self.sequence_gaps = Counter()
         self.decode_q = queue.Queue(maxsize=4096)
@@ -277,7 +281,10 @@ class CaptureSession:
                             start_seen = True
                     values = {k: None if isinstance(v, float) and not math.isfinite(v) else v
                               for k, v in frame.fields.items()}
-                    item = dict(group=name, seq=frame.sequence, t_us=frame.timestamp_us if frame.timestamp_us < 2**53 else None, fields=values)
+                    stamp=frame.timestamp_us if frame.timestamp_us<2**53 else None
+                    if stamp is not None and self.time_origin_us is None:
+                        self.time_origin_us=stamp
+                    item = dict(group=name, seq=frame.sequence, t_us=stamp, fields=values)
                     with self.lock:
                         subs = list(self.subscribers)
                     for sub in subs:
@@ -298,7 +305,7 @@ class CaptureSession:
         try:
             self.end_reason = self.end_reason or ("requested" if self.stop_event.is_set() else "source ended")
             meta = dict(self.meta, name=self.dir.name, start_utc=self.started, end_utc=datetime.now(timezone.utc).isoformat(),
-                        end_reason=self.end_reason, schema_fingerprint=self.schema["fingerprint"],
+                        end_reason=self.end_reason, schema_fingerprint=self.schema["fingerprint"],time_origin_us=self.time_origin_us,
                         bytes_received=self.bytes_received, decoded_frames=dict(self.frames),
                         decoder_errors=dict(self.decoder.errors), live_decode_backlog_drops=self.decode_backlog_drops,
                         note="bytes_received 是主机实际收到的字节；不是 MCU 生成的全部数据")
@@ -308,7 +315,7 @@ class CaptureSession:
                             identity_problem=self.decoder.problem)
             from .telemetry import finalize
             self.stage = "decoding"
-            finalize(self.dir, meta, self._new_decoder, lambda stage: setattr(self, "stage", stage))
+            finalize(self.dir, meta, self._new_decoder, lambda stage: setattr(self, "stage", stage),store=self.store)
         except Exception as exc:
             self.archive_error = str(exc)
             self.stage = "failed"
@@ -364,6 +371,7 @@ class Pipeline:
         return self.session is not None and self.session.running
 
     def start_mock(self, profile, rate=1.0, corrupt_every=0):
+        from .store import Store
         if self.running:
             raise RuntimeError("采集已在运行")
         schema, tools = profile.resolve("telemetry", "schema"), profile.resolve("telemetry", "tools")
@@ -373,7 +381,6 @@ class Pipeline:
         directory = profile.output("captures") / f"{stamp}_mock"
         meta = dict(source="Synthetic", synthetic=True, profile_sha256=profile.sha256)
         if self.selection:
-            from .store import Store
             original = Store(profile).path("captures", self.selection)
             schema = original / "schema.json"
             meta.update(json.loads((original / "metadata.json").read_text()))
@@ -381,11 +388,11 @@ class Pipeline:
             source = ReplaySource(original / "raw.bin", rate)
         else:
             source = MockSource(json.loads(Path(schema).read_text()), rate=rate, corrupt_every=corrupt_every)
-        self.session = CaptureSession(directory, schema, tools, source, meta)
-        self._own_capture(profile,directory)
+        self.session = CaptureSession(directory, schema, tools, source, meta,store=Store(profile))
         return self.session
 
     def start_rtt(self, profile, schema, tools, source, session_class, meta):
+        from .store import Store
         if self.running:
             raise RuntimeError("采集已在运行")
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
@@ -393,14 +400,8 @@ class Pipeline:
         self.session = CaptureSession(directory, schema, tools, source,
                                       meta | dict(source="Measured", transport="rtt-tcp", synthetic=False,
                                                   profile_sha256=profile.sha256, next_system_sequence=None),
-                                      session_class=session_class)
-        self._own_capture(profile,directory)
+                                      session_class=session_class,store=Store(profile))
         return self.session
-
-    def _own_capture(self,profile,directory):
-        from .store import Store
-        self.capture_store = Store(profile)
-        self.capture_store.mark_managed("captures",directory.name)
 
     def stop(self):
         if not self.session:
@@ -411,8 +412,6 @@ class Pipeline:
             return session.stop()
         finally:
             if not session.running and self.session is session:
-                if hasattr(self,"capture_store"):
-                    self.capture_store.mark_archive("captures",session.dir.name)
                 self.last = session.public()
                 self.session = None
 

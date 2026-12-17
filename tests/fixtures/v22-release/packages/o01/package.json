@@ -1,0 +1,23 @@
+{
+  "model": "rosys.observation-package/1",
+  "id": "o01",
+  "version": "1.1.0",
+  "dependencies": ["cmake"],
+  "config": "telemetry/telemetry_config.json",
+  "entry": "observe.cmake",
+  "switch": "ROSYS_O01",
+  "capability": "现有 V1 System 编码与 Schema 生成。项目负责接入采样和传输。",
+  "files": [
+    "telemetry/generate.py",
+    "telemetry/generate_package.py",
+    "telemetry/protocol.py",
+    "telemetry/session.py",
+    "telemetry/analyze.py",
+    "telemetry/telemetry_wire.h",
+    "telemetry/telemetry_system.h",
+    "telemetry/telemetry.h",
+    "telemetry/telemetry_config.json",
+    "telemetry/rosys_task.h",
+    "telemetry/integration.c"
+  ]
+}

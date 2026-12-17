@@ -1,4 +1,5 @@
 // Pure O02 logic shared by the views and by node:test. Semantics match rosys/memory/query.py.
+import type {SymbolFilter} from './Symbols.tsx'
 import type {Comparable,Index,Mod,Part,Region,Report,Section,Space,SymbolRow} from './types.ts'
 
 export const hex=(v:number|null|undefined)=>v==null?'—':'0x'+v.toString(16).toUpperCase().padStart(8,'0')
@@ -107,3 +108,56 @@ export function compatibility(a:Report,b:Report){
 }
 
 export function partsOf(r:Report,section:Section):Part[]{return r.contributions.filter(p=>p.section_id===section.id)}
+
+export function spanUnion(spans:[number,number][]){
+  let end=-Infinity,total=0
+  for(const [a,b] of [...spans].sort((x,y)=>x[0]-y[0])){
+    if(b<=end)continue
+    total+=b-Math.max(a,end);end=b
+  }
+  return total
+}
+
+/** Folder path for a module: source tree, static library, unmapped object or unknown (A25). */
+export function modulePath(m:Mod):string[]{
+  if(m.kind==='unknown')return ['未知归属']
+  if(m.kind==='linker')return ['链接器生成']
+  if(m.source)return ['源码',...m.source.split('/').slice(0,-1)]
+  if(m.archive)return ['静态库',m.archive.split('/').pop()!]
+  return ['目标文件（无源码映射）',...(m.object??'').split('/').slice(0,-1).slice(-3)]
+}
+
+export interface Tile {name:string; value:number; filter:SymbolFilter;span?:[number,number]}
+export const MODES=['Section','模块目录','目标文件','符号'] as const
+export type Mode=typeof MODES[number]
+
+export function tiles(r:Report,mode:Mode,regionName='',space:Space='vma'):Tile[]{
+  const region=r.regions.find(x=>x.name===regionName)
+  function clip(start:number|null,n:number):[number,number][]{
+    if(start==null||n<=0)return []
+    if(!region)return [[start,start+n]]
+    const a=Math.max(start,region.start),b=Math.min(start+n,region.start+region.max)
+    return b>a?[[a,b]]:[]
+  }
+  if(mode==='符号')return r.symbols.filter(s=>s.locatable).flatMap(s=>clip(space==='vma'?s.address:s.lma,s.size)
+    .map(span=>({name:s.display_name??s.name,value:span[1]-span[0],span,filter:{text:s.name}})))
+  if(mode==='Section')return r.sections.filter(s=>s.alloc).flatMap(s=>clip(space==='vma'?s.vma:s.lma,s.size)
+    .map(([a,b])=>({name:s.name,value:b-a,filter:{section:s.name}})))
+  const byObject=new Map<string,Report['modules'][number]>()
+  const sectionById=new Map(r.sections.map(s=>[s.id,s]))
+  for(const part of r.contributions){
+    if(!['input','unknown','linker'].includes(part.kind))continue
+    const section=sectionById.get(part.section_id)
+    const start=space==='vma'?part.address:section?.lma==null?null:section.lma+part.address-section.vma
+    const overlap=clip(start,part.size).reduce((n,[a,b])=>n+b-a,0)
+    if(!overlap)continue
+    const key=moduleKey(part),existing=byObject.get(key)
+    if(existing)existing.size+=overlap
+    else byObject.set(key,{...part,size:overlap})
+  }
+  const modules=[...byObject.values()]
+  if(mode==='目标文件')return modules.map(m=>({name:moduleLabel(m),value:m.size,filter:m.kind==='input'?{module:moduleKey(m),moduleLabel:moduleLabel(m)}:{}}))
+  const groups=new Map<string,number>()
+  for(const m of modules){const name=modulePath(m).join('/');groups.set(name,(groups.get(name)??0)+m.size)}
+  return [...groups].map(([name,value])=>({name,value,filter:{}}))
+}

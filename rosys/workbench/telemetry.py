@@ -164,8 +164,17 @@ def report(directory, meta):
         f"# {meta.get('name', directory.name)}\n\n来源 {meta.get('source', '未知')}\n\n{meta['offline_export']}\n", encoding="utf-8")
 
 
-def finalize(directory, meta, decoder_factory, progress=lambda _: None, make_archive=True):
+def finalize(directory, meta, decoder_factory, progress=lambda _: None, make_archive=True, *, store=None, force=False):
     schema = json.loads((directory / "schema.json").read_text())
+    raw_sha=_sha(directory/"raw.bin")
+    saved=directory/"metadata.json"
+    if store and make_archive and not force and saved.is_file():
+        existing=json.loads(saved.read_text())
+        if (existing.get("analysis_status")=="complete" and existing.get("raw_sha256")==raw_sha
+                and existing.get("schema_fingerprint")==schema["fingerprint"] and store.archive_current(directory)
+                and (directory/"report.html").is_file()):
+            progress("complete")
+            return existing
     meta.update(analysis_status="processing", name=directory.name if make_archive else meta["name"], schema_fingerprint=schema["fingerprint"],
                 bytes_received=(directory / "raw.bin").stat().st_size)
     write_metadata(directory, meta)
@@ -173,14 +182,19 @@ def finalize(directory, meta, decoder_factory, progress=lambda _: None, make_arc
         progress("decoding")
         meta["offline_export"] = decode_csv(directory, schema, decoder_factory())
         progress("analysis")
-        meta["raw_sha256"] = _sha(directory / "raw.bin")
+        meta["raw_sha256"] = raw_sha
         report(directory, dict(meta, analysis_status="complete", analysis_error=None))
         progress("packaging")
-        meta.update(analysis_status="complete", analysis_error=None)
-        write_metadata(directory, meta)
+        complete=dict(meta,analysis_status="complete",analysis_error=None)
         if make_archive:
-            export_directory(directory, "captures", directory.parent / (directory.name + ".zip"),
-                             meta.get("profile_sha256"))
+            metadata=dumps(complete,indent=2).encode("utf-8")
+            if store:
+                store.commit_capture_archive(directory,metadata,meta.get("profile_sha256"))
+            else:
+                export_directory(directory,"captures",directory.with_name(directory.name+".zip"),
+                                 meta.get("profile_sha256"),metadata=metadata)
+        write_metadata(directory,complete)
+        meta.update(complete)
         progress("complete")
     except Exception as exc:
         meta.update(analysis_status="failed", analysis_error=str(exc))

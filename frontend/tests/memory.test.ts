@@ -4,7 +4,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {lookup,diffIndex,lanes,parseAddress,partitionLabel,moduleKey} from '../src/memory/model.ts'
+import {lookup,diffIndex,lanes,parseAddress,partitionLabel,moduleKey,tiles} from '../src/memory/model.ts'
 import {validate,require as requireModel,type Contract} from '../src/shared/contract.ts'
 import type {Report} from '../src/memory/types.ts'
 
@@ -55,4 +55,21 @@ test('address parsing, lanes and explicit partition labels',()=>{
   assert.equal(label,'AXI 320 KiB / ITCMRAM 64 KiB')     // chip order, explicit names
   assert.equal(partitionLabel(r,null),'未确认')
   assert.equal(moduleKey({kind:'input',source:null,archive:'a.a',member:'m.o',object:'a.a(m.o)'}),'["input",null,"a.a","m.o","a.a(m.o)"]')
+})
+
+test('Treemap reconciles linker bytes by region in VMA and LMA',()=>{
+  const r:Report=golden('lookup_report.json')
+  // The fixture places .data at VMA 0x20000000 with its LMA in FLASH.
+  // Treat those four initialized bytes as linker-generated for this oracle.
+  const data=r.contributions.find(p=>p.address===0x20000000)!
+  Object.assign(data,{kind:'linker',object:null,source:null})
+  for(const mode of ['模块目录','目标文件'] as const){
+    const sum=(region='',space:'vma'|'lma'='vma')=>tiles(r,mode,region,space).reduce((n,row)=>n+row.value,0)
+    assert.equal(sum(),26)
+    assert.equal(sum('FLASH'),14)
+    assert.equal(sum('DTCMRAM'),12)
+    assert.equal(sum('FLASH','lma'),18)
+    assert.equal(sum('DTCMRAM','lma'),0)
+    assert.ok(tiles(r,mode,'FLASH','lma').some(row=>row.name==='链接器生成'&&row.value===4))
+  }
 })

@@ -1,0 +1,11 @@
+{
+  "model": "rosys.observation-package/1",
+  "id": "o04",
+  "version": "1.0.0",
+  "dependencies": ["cmake"],
+  "config": "execution_config.json",
+  "entry": "observe.cmake",
+  "switch": "ROSYS_O04",
+  "capability": "O04 编译链接探针",
+  "files": ["generate_execution.py", "execution_config.json"]
+}

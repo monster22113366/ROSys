@@ -12,6 +12,8 @@ import math
 import re
 from pathlib import Path
 
+from .cmake import TARGET
+
 MODEL = "rosys.project/1"
 
 DEFAULTS = {
@@ -19,7 +21,9 @@ DEFAULTS = {
     "name": None,
     "root": ".",
     "chip": None,
-    "build": {"command": ["cmake", "--build", "build"], "cwd": ".", "timeout_s": 600},
+    "build": {"command": ["cmake", "--build", "build"], "cwd": ".", "timeout_s": 600,
+              "directory": None, "target": None, "configuration": None, "preset": None,
+              "toolchain": None, "integration": None},
     "firmware": {"elf": None, "map": None, "ld": None, "compile_commands": None},
     "telemetry": {"tools": None, "schema": None, "transport": "rtt-tcp", "host": "127.0.0.1", "port": 9090,
                   "openocd": {"config": None, "binary": "openocd", "scripts": None, "binary_sha256": None,
@@ -144,6 +148,13 @@ def validate(data):
         if v is not None and not isinstance(v, str):
             problems.append(f"{'.'.join(key)} 必须是字符串路径")
     cmd = data["build"]["command"]
+    for field in ("directory","configuration","preset","toolchain","integration","target"):
+        value=data["build"].get(field)
+        if value is not None and (not isinstance(value,str) or not value.strip() or any(ord(c)<32 for c in value)):
+            problems.append(f"build.{field} 必须为非空字符串或 null")
+    target=data["build"].get("target")
+    if isinstance(target,str) and not TARGET.fullmatch(target):
+        problems.append("build.target 必须是有效的 CMake 目标名称")
     if not (isinstance(cmd, list) and cmd and all(isinstance(x, str) for x in cmd)):
         problems.append("build.command 必须是非空字符串数组（不经过 shell）")
     timeout = data["build"].get("timeout_s")

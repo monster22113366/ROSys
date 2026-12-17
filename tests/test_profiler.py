@@ -151,7 +151,10 @@ class Profiler(unittest.TestCase):
                 self.assertEqual(p["stats"][ZONES[2]]["count"], 1)
                 self.assertEqual(legs[-1]["depth"], 0)
                 self.assertEqual(p["dropped_total"], 0)  # not an MCU ring overflow
-                self.assertEqual(len([e for e in export(p)["traceEvents"] if e["ph"] == "X"]), 2)
+                self.assertFalse(p["common_time_axis"])
+                self.assertIsNone(p["budget"]["span_s"])
+                for segment in (0, 1):
+                    self.assertEqual(len([e for e in export(p,time_segment=segment)["traceEvents"] if e["ph"] == "X"]),1)
 
     def test_sequence_wrap_is_contiguous_but_clock_pair_cannot_cross_gap(self):
         stream = (packet(0xFFFFFFFF, (50, 1, 1, 0), (100, 0, 6, 0))

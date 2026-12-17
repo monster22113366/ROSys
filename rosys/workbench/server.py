@@ -63,6 +63,7 @@ class ProjectState:
         self.store = Store(profile)
         self.proposals = {}
         self.motion_cache = {}
+        self.reviewed_deployment = None
         self.layout_path = profile.output("analysis").parent / "workbench_layout.json"
 
 
@@ -335,38 +336,83 @@ def create_app(state: State, allowed_origins=()):
 
     @app.get(API + "/project/scan")
     def scan_project(r=Depends(ui_only)):
-        return deployment.scan(state.profile.root)
+        return deployment.scan(state.profile.root,build_settings())
 
-    def deployment_root():
+    def probe_root():
+        from hashlib import sha256
+        return deployment.safe(state.registry.root,".cmake-probes/"+sha256(str(state.profile.path).encode()).hexdigest()[:16])
+
+    def build_settings():
+        settings=state.profile.data["build"].copy()
+        configured=settings["directory"]
+        if configured:
+            root=state.profile.root
+            path=(root/configured).resolve()
+            probes=probe_root() if state.registry.root else None
+            if not path.is_relative_to(root) and not (probes and path.is_relative_to(probes)):
+                raise PermissionError("构建目录须位于该工程或 ROSys 管理的独立配置目录")
+        return settings
+
+    def deployment_root(write=False):
         root = state.profile.root
         scope = state.registry.root
-        protected=(Path.home()/"Projects/ROSys",Path.home()/"Projects/ELECT/my_project/dog_monster/dog_test")
-        if any(root.is_relative_to(path.resolve()) for path in protected):
-            raise PermissionError("正式工程只读取参考")
-        if scope is None or root.parent != scope or root == state.registry.primary.root:
-            raise PermissionError("写入接入仅允许注册范围内的独立工程")
-        if state.controller.busy or state.pipeline.running:
-            raise RuntimeError("工程操作正在运行")
+        row=next((x for x in state.registry.list() if x.get("path")==str(state.profile.path)),None)
+        if row is None or row.get("root")!=str(root):
+            raise PermissionError("工程未注册或根目录已变化")
+        if write:
+            protected=(Path.home()/"Projects/ROSys",Path.home()/"Projects/ELECT/my_project/dog_monster/dog_test",
+                       Path.home()/"Projects/ELECT/my_project/CODE/vscode/STM32/gd32f470vet6_cmake_test_1")
+            if any(root.is_relative_to(path.resolve()) for path in protected):
+                raise PermissionError("指定参考工程仅可读取")
+            if scope is None or root == state.registry.primary.root:
+                raise PermissionError("只允许对已注册的独立工程执行变更")
+            require_idle()
         return root
+
+    @app.post(API + "/project/configure")
+    def configure_project(body: dict,r=Depends(ui_only)):
+        from . import cmake
+        import tempfile
+        with state.selection_lock:
+            if body.get("confirmed") is not True:
+                raise PermissionError("需要显式确认运行工程的 CMake 配置脚本")
+            root=deployment_root(write=True)
+            settings=build_settings()
+            probes=probe_root()
+            probes.mkdir(parents=True,exist_ok=True)
+            output=Path(tempfile.mkdtemp(prefix="configure-",dir=probes))
+            log=cmake.run(cmake.configure(root,output,settings),root)
+            return dict(ok=log["exit_code"]==0,log=log,
+                        scan=deployment.scan(root,settings|{"directory":str(output)}) if log["exit_code"]==0 else None,
+                        directory=str(output))
 
     @app.get(API + "/deployment/preview")
     def deployment_preview(modules: str = "o01,o04", r=Depends(ui_only)):
-        return deployment.plan(deployment_root(),modules.split(","))[0]
+        with state.selection_lock:
+            if state.profile is not state.active.profile:
+                raise RuntimeError("工程已切换")
+            preview=deployment.plan(deployment_root(),modules.split(","),build_settings(),state.profile.sha256)[0]
+            state.active.reviewed_deployment=preview["id"] if not preview["conflicts"] else None
+            return preview
 
     @app.post(API + "/deployment/{action}")
     def deployment_change(action: str, body: dict, r=Depends(ui_only)):
         with state.selection_lock:
             if state.profile is not state.active.profile:
                 raise RuntimeError("工程已切换")
-            root = deployment_root()
             if body.get("confirmed") is not True:
                 raise PermissionError("需要界面明确确认")
+            root = deployment_root(write=True)
             if action == "apply":
-                return deployment.apply(root, body.get("plan_id"),body.get("modules",("o01","o04")))
+                plan_id=body.get("plan_id")
+                if not plan_id or plan_id!=state.active.reviewed_deployment:
+                    raise RuntimeError("需要重新预览并确认当前计划")
+                state.active.reviewed_deployment=None
+                return deployment.apply(root,plan_id,body.get("modules",("o01","o04")),build_settings(),state.profile.sha256)
             if action == "rollback":
                 return deployment.rollback(root)
             if action == "verify":
-                return deployment.combinations(root)
+                return deployment.combinations(root,build_settings())
             raise ValueError("未知部署操作")
 
     # ---- data ----
@@ -440,7 +486,8 @@ def create_app(state: State, allowed_origins=()):
     def motion_scene(alternate: bool = False, r=Depends(role)):
         from rosys.motion.trace import Renderer
         renderer = Renderer(model_path(alternate))
-        return dict(scene=renderer.scene, robot=renderer.robot,groups=sorted(renderer.groups),mapping=renderer.rigid)
+        return dict(scene=renderer.scene, robot=renderer.robot,groups=sorted(renderer.groups),
+                    mapping=renderer.rigid,curves=renderer.curve_schema())
 
     @app.get(API + "/motion/{name}")
     def motion(name: str, alternate: bool = False, r=Depends(role)):
@@ -515,16 +562,15 @@ def create_app(state: State, allowed_origins=()):
         else:
             protocol = load_o01_protocol(tools)
             decoder = lambda: protocol.SchemaDecoder(schema)
-        return finalize(directory, meta, decoder, make_archive=make_archive)
+        managed=make_archive and state.store.owns("captures",directory.name)
+        return finalize(directory,meta,decoder,make_archive=managed,store=state.store if managed else None,force=True)
 
     @app.post(API + "/telemetry/{name}/reanalyze")
     def telemetry_reanalyze(name: str, r=Depends(ui_only)):
         with state.selection_lock:
             if state.controller is not state.active.controller or state.pipeline.running:
                 raise RuntimeError("工程已切换或采集正在进行")
-            result=reprocess(state.store.path("captures", name))
-            state.store.mark_archive("captures",name)
-            return result
+            return reprocess(state.store.path("captures",name))
 
     @app.post(API + "/experiments/rename")
     def experiment_rename(body: dict, r=Depends(ui_only)):
@@ -687,7 +733,8 @@ def create_app(state: State, allowed_origins=()):
         if ws.query_params.get("motion") == "1":
             from rosys.motion.state import live_source
             from rosys.motion.trace import Renderer
-            motion_state = live_source({g["name"]:g.get("hz") for g in session.schema["groups"]})
+            motion_state = live_source({g["name"]:g.get("hz") for g in session.schema["groups"]},
+                                       clock_domain=session.meta.get("clock_domain"))
             try:
                 renderer = Renderer(model_path(ws.query_params.get("alternate") == "1"))
             except (ValueError, OSError) as exc:
@@ -695,9 +742,19 @@ def create_app(state: State, allowed_origins=()):
                 await ws.close(code=4400)
                 return
         sub = session.subscribe(capacity)
+        latest_gap = {}
+        last_frame_host = last_attitude_host = time.monotonic()
+        waiting = False
+        if motion_state is not None:
+            mapping = renderer.rigid or {"source_group":"imu"}
+            attitude_group = mapping["source_group"]
+            from rosys.motion.state import staleness_limit
+            host_timeout = staleness_limit(next((g.get("hz") for g in session.schema["groups"]
+                                                   if g["name"]==attitude_group),None))/1e6
         try:
             while session.running or not sub.q.empty():
                 batch = []
+                attitude_received=False
                 deadline = time.monotonic() + 0.05
                 while time.monotonic() < deadline and len(batch) < 200:
                     try:
@@ -707,8 +764,8 @@ def create_app(state: State, allowed_origins=()):
                 if batch:
                     message = dict(type="frames", frames=batch, dropped=sub.dropped, source=session.meta.get("source"))
                     if motion_state is not None:
-                        # Capture order is stable; the latest valid timestamp uses the same zero-order hold as replay.
-                        stamps = set()
+                        stamps, accepted = set(), set()
+                        last_frame_host=time.monotonic()
                         for frame in batch:
                             stamp, group = frame["t_us"], frame["group"]
                             if stamp is None:
@@ -717,10 +774,31 @@ def create_app(state: State, allowed_origins=()):
                                 motion_state.push(group, stamp, frame["fields"])
                             except ValueError:
                                 continue
+                            accepted.add((stamp,group))
+                            if group==attitude_group:
+                                last_attitude_host=last_frame_host
+                                attitude_received=True
                             if group in renderer.groups:
                                 stamps.add(stamp)
+                        collected=[]
+                        for stamp,group in sorted(accepted):
+                            for row in renderer.curve_gaps(motion_state,stamp):
+                                key=(row["group"],row["name"])
+                                if row["t"]>latest_gap.get(key,float("-inf")):
+                                    latest_gap[key]=row["t"]
+                                    collected.append(row)
+                                    stamps.add(stamp)
+                            collected.extend(renderer.curve_values(motion_state,stamp,group))
                         message["poses"] = [dict(t=t, **renderer.sample(motion_state,t)) for t in sorted(stamps)]
+                        message.update(motion_series=collected,time_origin_us=session.time_origin_us)
                     await ws.send_text(json.dumps(message, allow_nan=False))
+                if motion_state is not None:
+                    missing=(not session.record_done.is_set() and not attitude_received
+                             and time.monotonic()-last_attitude_host>host_timeout)
+                    if missing!=waiting:
+                        waiting=missing
+                        await ws.send_text(json.dumps(dict(type="motion_waiting",missing=missing,
+                                                           stream_silent=time.monotonic()-last_frame_host>host_timeout)))
             await ws.send_text(json.dumps(dict(type="end", dropped=sub.dropped, capture=session.public())))
         except (WebSocketDisconnect, RuntimeError):
             pass

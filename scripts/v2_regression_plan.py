@@ -14,7 +14,7 @@ art = out / "artifacts"
 art.mkdir(exist_ok=True)
 py = os.environ["ROSYS_V2_PYTHON"]
 plan = json.loads(Path("acceptance/regression.json").read_text())
-plan["name"] = "ROSys 2.1 本机离线回归"
+plan["name"] = "ROSys 2.3 本机离线回归"
 remove = {"env-npm-ci", "build-reproducible", "o04-cross-arm", "o02-chrome-evil", "isolation-dog-test-untouched"}
 steps = plan["steps"] = [x for x in plan["steps"] if x["id"] not in remove]
 for step in steps:
@@ -43,6 +43,10 @@ steps += [
     dict(id="v21-perfetto-arm",cmd=[py,"-m","independent_tests.verify_v21",str(art/"projects/ROSys_Demo"),str(art/"v21-proof")],
          needs=["v2-demo-generate"],timeout=150),
     dict(id="v21-offline-reports",cmd=["bash","tests/run_offline_v21.sh",str(art/"v21-proof"),str(art/"projects/ROSys_Demo"),str(art/"v21-offline.png")],
-         needs=["v21-perfetto-arm"],timeout=120)
+         needs=["v21-perfetto-arm"],timeout=120),
+    dict(id="v22-analysis-lifecycle",cmd=[py,"-m","unittest","-v","tests.test_v22"],timeout=45),
+    dict(id="v22-external-arm",cmd=[py,"-m","independent_tests.verify_v22",str(art/"v22-external")],timeout=120),
+    dict(id="v23-data-quality",cmd=[py,"-m","unittest","-v","tests.test_v23"],timeout=45),
+    dict(id="v23-package-upgrade",cmd=[py,"-m","independent_tests.verify_v23",str(art/"v23-upgrade")],timeout=150)
 ]
 print(json.dumps(plan,ensure_ascii=False,indent=2))

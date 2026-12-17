@@ -16,7 +16,7 @@ from .capture import read_capture
 from .kinematics import ik
 from .pose import PoseModel, euler_zyx_quat
 from .robot import load_robot
-from .state import LEGS, has_rotor_fields, replay_source, rotor_valid_column
+from .state import IMU_ATTITUDE, LEGS, has_rotor_fields, replay_source, rotor_valid_column, staleness_limit
 
 MODEL = "rosys.motion/1"
 SIGNALS = {
@@ -44,7 +44,7 @@ def _rotate(quat, v):
     return (vx + w * tx + y * tz - z * ty, vy + w * ty + z * tx - x * tz, vz + w * tz + x * ty - y * tx)
 
 
-def _signals(capture):
+def _signals(capture,source):
     out = []
     for group, specs in SIGNALS.items():
         series = capture["groups"].get(group)
@@ -67,6 +67,8 @@ def _signals(capture):
                             for axis in ("roll", "pitch"):
                                 mask &= np.isfinite(series.values.get(axis, np.full(len(values), np.nan)))
                         values = np.where(mask, values, np.nan)
+                        if group=="imu" and field in ("roll","pitch"):
+                            values=[attitude_value(source,t,IMU_ATTITUDE,field)[0] for t in series.t]
                     if group == "motor_shs" and field in ("fb.rotor_pos", "fb.rotor_vel"):
                         motor = column.rsplit(".", 1)[-1]
                         valid = rotor_valid_column(series.values, motor)
@@ -75,6 +77,11 @@ def _signals(capture):
                     out.append(dict(group=group, name=column, kind=label, unit=meta.get("unit") or unit,
                                     values=[_round(v) for v in values]))
     return out
+
+
+def attitude_value(source,t,mapping,axis):
+    pair,status=source.mapped_attitude(t,mapping)
+    return (_round(pair[axis=="pitch"]) if pair is not None else None),status
 
 
 class Renderer:
@@ -140,6 +147,41 @@ class Renderer:
         vectors=[source.mapped_values(t,row,row["fields"])[0] for row in self.rigid.get("vectors",[])]
         return self.frame(dict(attitude=att, attitude_status=status, target=target,vectors=vectors))
 
+    def curves(self):
+        mappings=[("measured",self.rigid or IMU_ATTITUDE)]
+        if self.rigid and self.rigid.get("target"):
+            mappings.append(("commanded",self.rigid["target"]))
+        for kind,mapping in mappings:
+            for axis in ("roll","pitch"):
+                yield dict(group=mapping["source_group"], name=axis if kind=="measured" else "target "+axis,
+                           field=mapping[axis],kind=kind,unit="rad"),mapping,axis
+        if self.rigid:
+            for mapping in self.rigid.get("curves",[]):
+                yield dict(group=mapping["source_group"],name=mapping["name"],field=mapping["field"],
+                           kind=mapping.get("kind","diagnostic"),unit=mapping["unit"]),mapping,None
+
+    def curve_schema(self):
+        return [row for row,_,_ in self.curves()]
+
+    def curve_values(self,source,t,group=None):
+        for row,mapping,axis in self.curves():
+            if group is not None and row["group"]!=group:
+                continue
+            if axis:
+                value,status=attitude_value(source,t,mapping,axis)
+            else:
+                pair,status=source.mapped_values(t,mapping,[row["field"]])
+                value=_round(pair[0]) if pair is not None else None
+            quality="Valid" if status=="measured" else "Missing" if status in ("stale","missing") else (
+                "Invalid" if status in ("unknown:invalid","unknown:non-finite") else "Unknown")
+            yield dict(**row,t=t,value=value,quality=quality,reason=status)
+
+    def curve_gaps(self,source,t):
+        for row in self.curve_schema():
+            gap=source.gap_start(row["group"],t)
+            if gap is not None:
+                yield dict(**row,t=gap,value=None,quality="Missing",reason="stale")
+
     def frame(self, state):
         att = state.get("attitude")
         if self.rigid:
@@ -198,36 +240,28 @@ def build_trace(capture_path, robot_path=None, max_frames=20000):
                   measured_attitude=sum(f["attitude"] == "measured" for f in frames),
                   unknown_attitude=sum(f["attitude"] != "measured" for f in frames))
     curve_groups={v["source_group"] for v in renderer.rigid.get("curves",[])} if renderer.rigid else set()
-    groups = {name: dict(count=len(s), hz=s.hz, t=[_round(v, 1) for v in s.t],
+    groups = {name: dict(count=len(s), hz=s.hz, stale_after_us=staleness_limit(s.hz), t=[_round(v, 1) for v in s.t],
                          invalid_timestamps=int(np.isnan(s.t).sum()))
               for name, s in capture["groups"].items() if name in SIGNALS or name in renderer.groups or name in curve_groups}
-    signals=_signals(capture)
+    signals=_signals(capture,source)
     if renderer.rigid:
         signals=[]
-        for kind,mapping in (("measured",renderer.rigid),("commanded",renderer.rigid.get("target"))):
-            if not mapping:
-                continue
-            group=mapping["source_group"]
-            if group not in groups:
-                continue
-            for axis in ("roll","pitch"):
-                values=[]
-                for t in groups[group]["t"]:
-                    pair,_=source.mapped_attitude(t,mapping) if t is not None else (None,None)
-                    values.append(_round(pair[axis=="pitch"]) if pair else None)
-                signals.append(dict(group=group,name=axis if kind=="measured" else "target "+axis,kind=kind,unit="rad",values=values))
-        for row in renderer.rigid.get("curves",[]):
-            group=row["source_group"]
+        for row,mapping,axis in renderer.curves():
+            group=row["group"]
             if group not in groups:
                 continue
             values=[]
             for t in groups[group]["t"]:
-                sample,_=source.mapped_values(t,row,[row["field"]]) if t is not None else (None,None)
-                values.append(_round(sample[0]) if sample else None)
-            signals.append(dict(group=group,name=row["name"],kind=row.get("kind","diagnostic"),unit=row["unit"],values=values))
+                if axis:
+                    values.append(attitude_value(source,t,mapping,axis)[0])
+                else:
+                    sample,_=source.mapped_values(t,mapping,[row["field"]])
+                    values.append(_round(sample[0]) if sample else None)
+            signals.append({**row,"values":values})
     doc = dict(model=MODEL, tool=__version__,
                robot=renderer.robot,
                capture=dict(name=capture["name"], path=capture["path"], synthetic=capture["synthetic"],
+                            time_origin_us=capture["metadata"].get("time_origin_us"),
                             schema_fingerprint=capture["schema"]["fingerprint"],
                             elf_sha256=capture["metadata"].get("elf_sha256"),
                             source=capture["metadata"].get("source", "Synthetic" if capture["synthetic"] else "Measured"),

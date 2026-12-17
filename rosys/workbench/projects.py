@@ -137,7 +137,14 @@ class Projects:
         if operation=="edit" and re.fullmatch(r"ext-[0-9a-f]{16}",key):
             path=self.external(key)
             current=self.load(key)
+            if not isinstance(settings,dict):
+                raise ValueError("配置须为对象")
             allowed={k:settings[k] for k in ("name","firmware","chip","telemetry","motion") if k in settings}
+            if "build" in settings:
+                if not isinstance(settings["build"],dict):
+                    raise ValueError("build 必须是对象")
+                allowed["build"]=current.data["build"] | {k:v for k,v in settings["build"].items()
+                    if k in ("directory","target","configuration","preset","toolchain","integration")}
             self._write_profile(path,current.data|allowed)
             return load_profile(path).public()
         folder = self.path(key)

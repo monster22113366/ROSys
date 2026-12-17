@@ -1,18 +1,9 @@
 import {useMemo} from 'react'
-import {bytes,moduleKey,moduleLabel} from './model'
+import {bytes,moduleKey,moduleLabel,modulePath} from './model'
 import type {Mod,Report} from './types'
 import type {SymbolFilter} from './Symbols'
 
 interface Node {name:string; size:number; children:Map<string,Node>; mod?:Mod}
-
-/** Folder path for a module: source tree, static library, unmapped object or unknown (A25). */
-export function modulePath(m:Mod):string[]{
-  if(m.kind==='unknown')return ['未知归属']
-  if(m.kind==='linker')return ['链接器生成']
-  if(m.source)return ['源码',...m.source.split('/').slice(0,-1)]
-  if(m.archive)return ['静态库',m.archive.split('/').pop()!]
-  return ['目标文件（无源码映射）',...(m.object??'').split('/').slice(0,-1).slice(-3)]
-}
 
 function tree(modules:Mod[]){
   const root:Node={name:'',size:0,children:new Map()}

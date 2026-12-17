@@ -18,6 +18,7 @@ from collections import deque
 import numpy as np
 
 LEGS = ("LF", "RF", "LB", "RB")
+IMU_ATTITUDE = dict(source_group="imu",roll="roll",pitch="pitch",valid="ok",unit="rad")
 STALE_FACTOR = 3.0          # a sample older than 3 configured periods is stale
 ROTOR_FIELDS = ("fb.rotor_pos", "fb.rotor_vel", "rotor_valid", "fb.rotor_valid")
 
@@ -105,10 +106,26 @@ class MotionState(dict):
 class StateSource:
     """Shared by replay and live. ``enums`` maps names for display only."""
 
-    def __init__(self, groups):
+    def __init__(self, groups, clock_domain=None):
         self.groups = groups
+        self.clock_domain=clock_domain
+
+    def gap_start(self, group, stamp):
+        source=self.groups.get(group)
+        if source is None:
+            return None
+        index=bisect.bisect_left(source.t,stamp)-1
+        if index<0:
+            return None
+        expires=source.t[index]+source.limit
+        return float(expires) if stamp>expires else None
 
     def mapped_values(self, t, mapping, fields):
+        domain=mapping.get("clock_domain")
+        if domain is not None and domain!=self.clock_domain:
+            return None,"unknown:clock-domain"
+        if t is None or not np.isfinite(t):
+            return None,"unknown:timestamp"
         group = self.groups.get(mapping["source_group"])
         if group is None:
             return None,"missing"
@@ -135,7 +152,7 @@ class StateSource:
     def sample(self, t):
         state = MotionState(t=t, legs={}, attitude=None, notes=[])
         legs, age = self.groups["legs"].at(t) if "legs" in self.groups else (None, None)
-        imu, imu_age = self.groups["imu"].at(t) if "imu" in self.groups else (None, None)
+        _, imu_age = self.groups["imu"].at(t) if "imu" in self.groups else (None, None)
         motor_group = self.groups.get("motor_shs")
         motor, motor_age = motor_group.at(t) if motor_group is not None else (None, None)
         legs_stale = legs is not None and age > self.groups["legs"].limit
@@ -172,17 +189,9 @@ class StateSource:
         state["legs_age_us"] = age
         state["mode"] = None if legs is None or legs_stale else legs.get("mode")
         state["fault"] = None if legs is None or legs_stale else legs.get("fault")
-        if imu is None:
-            state["attitude_status"] = "missing"
-        elif imu_age > self.groups["imu"].limit:
-            state["attitude_status"] = "stale"
-        elif imu.get("ok") != 1:
-            state["attitude_status"] = "unknown:imu-not-ok"
-        else:
-            att = (imu.get("roll"), imu.get("pitch"))
-            valid = all(value is not None and np.isfinite(value) for value in att)
-            state["attitude_status"] = "measured" if valid else "unknown:non-finite"
-            state["attitude"] = att if valid else None
+        attitude,status=self.mapped_attitude(t,IMU_ATTITUDE)
+        state["attitude"]=attitude
+        state["attitude_status"]="unknown:imu-not-ok" if status=="unknown:invalid" else status
         state["imu_age_us"] = imu_age
         state["root"] = "schematic"          # position and yaw are never measured
         return state
@@ -191,11 +200,11 @@ class StateSource:
 def replay_source(capture):
     groups = {name: _Group(name, s.hz, s.t, s.values) for name, s in capture["groups"].items()
               }
-    return StateSource(groups)
+    return StateSource(groups,capture["metadata"].get("clock_domain"))
 
 
-def live_source(hz, capacity=4096):
+def live_source(hz, capacity=4096, clock_domain=None):
     """Live variant: push(group, t_us, row) as frames arrive; sample() is identical to replay."""
-    src = StateSource({name: _Group(name, rate, capacity=capacity) for name,rate in hz.items()})
+    src = StateSource({name: _Group(name, rate, capacity=capacity) for name,rate in hz.items()},clock_domain)
     src.push = lambda group, t, row: src.groups[group].push(t, row) if group in src.groups else None
     return src

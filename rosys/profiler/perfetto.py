@@ -13,9 +13,17 @@ def ctx_name(ctx):
     return "Thread mode" if ctx == 0 else f"Exception {ctx}" + (f" (IRQ{ctx - 16})" if ctx >= 16 else "")
 
 
-def export(profile):
+def export(profile, time_segment=None):
     if profile.get("execution_model") and "intervals" in profile:
         return export_cpu(profile)
+    segments = profile.get("time_segments", [])
+    if time_segment is None and not profile.get("common_time_axis",True):
+        time_segment=segments[0]["id"]
+    if time_segment is not None:
+        segment=next(s for s in segments if s["id"]==time_segment)
+        profile={**profile,"t0":segment["start_cycles"], **{
+            key:[row for row in profile[key] if row["time_segment"]==time_segment]
+            for key in ("calls","marks","overflows")}}
     hz = profile["clock_hz"]
     times = [c["begin"] for c in profile["calls"] if c.get("begin") is not None] + \
             [c["end"] for c in profile["calls"] if c.get("end") is not None]
@@ -45,7 +53,8 @@ def export(profile):
         ev.append(dict(ph="C", pid=1, tid=0, name="dropped_records", ts=round(us(o["t"]), 3), args=dict(total=total)))
     ev.sort(key=lambda e: (e.get("ts", -1), e["ph"] != "M"))
     return dict(traceEvents=ev, displayTimeUnit="ns",
-                metadata=dict(model=profile["model"], source=profile["source"], clock_hz=hz, t0_cycles=t0))
+                metadata=dict(model=profile["model"], source=profile["source"], clock_hz=hz, t0_cycles=t0, common_time_axis=profile.get("common_time_axis",True),
+                              time_segment=time_segment))
 
 
 def export_cpu(profile):

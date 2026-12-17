@@ -27,8 +27,10 @@ function seriesPath(name:string|undefined,keys:string[],range:QueryRange,relativ
 
 export function useLive(running:boolean,motion=false,alternate=false,sessionId=''){
   const [state,setState]=useState('空闲'),[dropped,setDropped]=useState(0)
-  const [source,setSource]=useState('')
+  const [source,setSource]=useState(''),[motionMissing,setMotionMissing]=useState(false)
   const [poses,setPoses]=useWorkspaceState<Record<string,unknown>[]>('live poses/'+alternate+'/'+sessionId,[])
+  const [motionData,setMotionData]=useWorkspaceState<Record<string,Point[]>>('live motion points/'+alternate+'/'+sessionId,{})
+  const [motionOrigin,setMotionOrigin]=useWorkspaceState<number|undefined>('live motion origin/'+sessionId,undefined)
   const [poseTick,setPoseTick]=useState(0)
   const data=useRef(new Map<string,Point[]>())
   const times=useRef({start:Infinity,end:0})
@@ -39,7 +41,7 @@ export function useLive(running:boolean,motion=false,alternate=false,sessionId='
     let disposed=false,retry=0,ws:WebSocket
     function connect(){
       ws=socket(`/live?motion=${Number(motion)}&alternate=${Number(alternate)}`)
-      setState('连接中')
+      setState('连接中');setMotionMissing(false)
       let terminal=false
       ws.onmessage=ev=>{
         const m=JSON.parse(ev.data)
@@ -49,6 +51,7 @@ export function useLive(running:boolean,motion=false,alternate=false,sessionId='
           setState(m.type==='idle'?'空闲':String(m.capture?.end_reason??'').includes('error')?'连接或源异常':'采集已结束')
           return
         }
+        if(m.type==='motion_waiting'){setMotionMissing(Boolean(m.missing));return}
         if(m.type!=='frames')return
         setState('采集中');setDropped(m.dropped);setSource(m.source??'')
         for(const f of m.frames as Frame[]){
@@ -65,6 +68,22 @@ export function useLive(running:boolean,motion=false,alternate=false,sessionId='
           }
         }
         if(m.poses?.length){setPoses(rows=>[...rows,...m.poses].slice(-4096));setPoseTick(t=>t+1)}
+        if(motion&&m.time_origin_us!=null)setMotionOrigin(m.time_origin_us)
+        if(motion&&m.motion_series?.length)setMotionData(previous=>{
+          const next={...previous}
+          const groups=new Map<string,Point[]>()
+          for(const row of m.motion_series){
+            const key=row.group+'/'+row.name
+            const samples=groups.get(key)??[]
+            samples.push([row.t,row.value]);groups.set(key,samples)
+          }
+          for(const [key,samples] of groups){
+            const combined=[...(previous[key]??[]),...samples]
+            if(samples[0][0]<(previous[key]?.at(-1)?.[0]??-Infinity))combined.sort((a,b)=>a[0]-b[0])
+            next[key]=combined.slice(-1200)
+          }
+          return next
+        })
       }
       ws.onclose=()=>{if(!disposed&&!terminal){
         setState('连接异常 · 正在重试');retry=window.setTimeout(connect,1600)
@@ -72,8 +91,8 @@ export function useLive(running:boolean,motion=false,alternate=false,sessionId='
     }
     connect()
     return ()=>{disposed=true;clearTimeout(retry);ws?.close()}
-  },[running,motion,alternate,setPoses,sessionId])
-  return {state,dropped,source,data,times,pose:poses.at(-1),poses,capture,poseTick}
+  },[running,motion,alternate,setPoses,setMotionData,setMotionOrigin,sessionId])
+  return {state,dropped,source,data,times,pose:poses.at(-1),poses,capture,poseTick,motionData,motionOrigin,motionMissing}
 }
 
 const CaptureContext=createContext<{feed:ReturnType<typeof useLive>;status?:Status}|null>(null)

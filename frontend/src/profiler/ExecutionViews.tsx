@@ -210,7 +210,8 @@ export function FunctionPerformance({p,locate}:{p:Profile;locate?:(start:number)
     </select></label></div>
     <table><thead><tr>{['函数','调用记录','完整次数','不完整','包含合计 µs','独占合计 µs','最小','平均','最大观测','P50','P95','P99','抢占合计 µs','完整调用独占 / 已知忙'].map(x=><th key={x}>{x}</th>)}</tr></thead>
       <tbody>{ordered.map(s=><tr key={s.zone} aria-selected={zone===s.zone}><td><button onClick={()=>choose(s.zone)}>{s.zone}</button></td>
-        {[s.count+s.incomplete,s.count,s.incomplete,s.total_us,s.exclusive_total_us,s.min_us,s.mean_us,s.max_us,s.p50_us,s.p95_us,s.p99_us,s.preempted_total_us].map((v,i)=><td key={i}>{fmt(v,3)}</td>)}
+        {[s.count+s.incomplete,s.count,s.incomplete,s.total_us,s.exclusive_total_us,s.min_us,s.mean_us,s.max_us,s.p50_us,s.p95_us,s.p99_us].map((v,i)=><td key={i}>{fmt(v,3)}</td>)}
+        <td>{s.preempted_total_us==null?'未知':fmt(s.preempted_total_us,3)}{Boolean(s.preempted_unknown)&&<small> · {s.preempted_observed}/{s.count} 已观测</small>}</td>
         <td>{p.cpu?.busy&&s.exclusive_total_us!=null?pct(s.exclusive_total_us/p.cpu.busy):'—'}</td></tr>)}</tbody></table>
     {!ordered.length&&<p className="empty">没有可用的函数记录</p>}
     <p>包含统计基于完整调用的墙钟耗时。P50 为中位数，P95、P99 采用 nearest rank。最大值为已观察样本值。</p>
@@ -310,7 +311,7 @@ export function ExecutionViews(props:{p:Profile;tab:ExecutionTab;other?:Profile;
   </WorkspaceScope>
 }
 function ExecutionData({p,tab,other,select}:{p:Profile;tab:ExecutionTab;other?:Profile;select?:(t:ExecutionTab)=>void}){
-  const full:Range=useMemo(()=>[p.cpu?.start_us??p.t0,p.cpu?.end_us??p.t0+Math.max(1,p.budget.span_s*1e6)],[p])
+  const full:Range=useMemo(()=>[p.cpu?.start_us??p.t0,p.cpu?.end_us??p.t0+Math.max(1,(p.budget.span_s??0)*1e6)],[p])
   const [range,change]=useWorkspaceState('CPU window',full)
   return <>
     <p className="banner">来源 {p.source} · {p.experiment??'未提供实验 ID'} · {p.clock_domain??'时钟域未提供'} · 丢弃 {fmt(p.dropped_total,0)} · 对齐误差 {p.quality?.sync_error_us==null?'未知':elapsed(p.quality.sync_error_us)}

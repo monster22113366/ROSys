@@ -1,6 +1,7 @@
 """Load and validate a versioned robot description (rosys.robot/1)."""
 import json
 from pathlib import Path
+from .state import LEGS
 
 DEFAULT_ROBOT = Path(__file__).resolve().parents[1] / "assets" / "robots" / "dog_test_8dof.json"
 MODEL = "rosys.robot/1"
@@ -25,8 +26,8 @@ def load_robot(path=None):
         raise ValueError("五连杆需要 0 < l1 < l2，才能保证正根分支对所有角度有定义")
     legs = robot.get("legs", [])
     names = [leg.get("name") for leg in legs]
-    if len(legs) != 4 or len(set(names)) != 4:
-        raise ValueError("需要四条命名唯一的腿")
+    if len(legs) != len(LEGS) or any(not isinstance(name, str) for name in names) or set(names) != set(LEGS):
+        raise ValueError("五连杆遥测映射要求保留腿部 ID "+"/".join(LEGS)+"，可调整排列和几何参数")
     for leg in legs:
         if len(leg.get("hip", [])) != 3 or len(leg.get("sign", [])) != 2:
             raise ValueError(f"腿 {leg.get('name')} 的 hip/sign 无效")

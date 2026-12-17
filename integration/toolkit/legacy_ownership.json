@@ -1,0 +1,59 @@
+{
+  "v22": {
+    "observe": "03b9bddd3a406c8f58253db6475136c1afc99ef89c9687d4e2a9abef45fc64b3",
+    "packages": {
+      "o01": {
+        "version": "1.1.0",
+        "config": "telemetry/telemetry_config.json",
+        "files": {
+          "telemetry/generate.py": "9884a9fb2b35b79bf3ef1291614f860325ad3ec2a1ec797b15f9cc69b24f274c",
+          "telemetry/generate_package.py": "e15e2487db56df1e4034715aaada0fa7c461300b69e4d015852e6e05b8214f52",
+          "telemetry/protocol.py": "b032ec64cf85051305e4645a0e562a25254306af94aa7ea42fa7784234499420",
+          "telemetry/session.py": "44cb79d39c02f84aa17b184de0f33d3d0ec8f9f527d1c1b205b25ab9c4e18659",
+          "telemetry/analyze.py": "770feac4174ee0a5f93439602ca74f50a58eeb49bdfd59057c3431bd8af0eca7",
+          "telemetry/telemetry_wire.h": "2b9e4cabe11d6be8d857f1d3deb2030b6dfad2f3a9a50ee2a35229e34d30cee6",
+          "telemetry/telemetry_system.h": "ddc6597453c61f7397ef140e0b2d4ba375c961188071305cfe7db5eba97395d7",
+          "telemetry/telemetry.h": "da66f36be65e524d3e430e2ac806f3ced0044d7b596523f99cecb8a0ec3dd744",
+          "telemetry/telemetry_config.json": "f192b455eeb5eb088a7ab89d582b1c17977a68369a25989c16078a618a39e92c",
+          "telemetry/rosys_task.h": "ee3f5a2ef7d3b1accb8f92de97e07a239b106230cd5bd272199c8df2df1ff50f",
+          "telemetry/integration.c": "c2710a8d5544f50a26f3f08b9a6367b689b12829a6ece5056a792b5f442cabc6"
+        }
+      },
+      "o04": {
+        "version": "1.0.0",
+        "config": "execution_config.json",
+        "files": {
+          "generate_execution.py": "37677557dca8b8b45db385a4dc87b11451134cb9d36d2cfc34645257d96b04f5",
+          "execution_config.json": "1e954273f4960d51c8f07fa9ba0bc14115099baa2606bdd016d12ce84f55fcb3"
+        }
+      }
+    }
+  },
+  "v21": {
+    "observe": "cab47391e6cf110c293d2ce1d7d417fff04d099a10ed904e0a9925c0cbf3ea8c",
+    "packages": {
+      "o01": {
+        "version": "legacy",
+        "config": "telemetry/telemetry_config.json",
+        "files": {
+          "telemetry/generate.py": "9884a9fb2b35b79bf3ef1291614f860325ad3ec2a1ec797b15f9cc69b24f274c",
+          "telemetry/protocol.py": "b032ec64cf85051305e4645a0e562a25254306af94aa7ea42fa7784234499420",
+          "telemetry/session.py": "44cb79d39c02f84aa17b184de0f33d3d0ec8f9f527d1c1b205b25ab9c4e18659",
+          "telemetry/analyze.py": "770feac4174ee0a5f93439602ca74f50a58eeb49bdfd59057c3431bd8af0eca7",
+          "telemetry/telemetry_wire.h": "2b9e4cabe11d6be8d857f1d3deb2030b6dfad2f3a9a50ee2a35229e34d30cee6",
+          "telemetry/telemetry_system.h": "ddc6597453c61f7397ef140e0b2d4ba375c961188071305cfe7db5eba97395d7",
+          "telemetry/telemetry.h": "1c082f2398ca96a07b2ca025f24b116682a029d43c1202ddadf483d3b8d5ab38",
+          "telemetry/telemetry_config.json": "f192b455eeb5eb088a7ab89d582b1c17977a68369a25989c16078a618a39e92c"
+        }
+      },
+      "o04": {
+        "version": "legacy",
+        "config": "execution_config.json",
+        "files": {
+          "generate_execution.py": "37677557dca8b8b45db385a4dc87b11451134cb9d36d2cfc34645257d96b04f5",
+          "execution_config.json": "1e954273f4960d51c8f07fa9ba0bc14115099baa2606bdd016d12ce84f55fcb3"
+        }
+      }
+    }
+  }
+}

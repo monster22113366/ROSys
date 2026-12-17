@@ -81,7 +81,7 @@ export async function withChrome(fn, {timeoutMs = 120000, offline = true} = {}) 
       if (!ok) throw Error('找不到可点击的元素: ' + label)
     }
     page.setValue = (selector, value) => page.evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});
-      if(!el)return false; const proto=el.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;
+      if(!el)return false; const proto=el.tagName==='SELECT'?HTMLSelectElement.prototype:el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(proto,'value').set.call(el,${JSON.stringify(value)});
       el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true}));return true})()`)
     page.upload = async (selector, file) => {

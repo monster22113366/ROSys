@@ -44,6 +44,7 @@ export function SceneSettings({doc,controls}:{doc:MotionDoc;controls:ReturnType<
 
 export function MotionPlayer({doc}:{doc:MotionDoc}){
   const times=doc.frames.t,t0=times[0],t1=times[times.length-1]
+  const origin=doc.capture.time_origin_us??t0
   const [clock,setClock]=useWorkspaceState<Clock>('replay clock',{t:t0,playing:false,speed:1,start:t0,end:t1})
   const [names,setNames]=useWorkspaceState('spatial signals',()=>DEFAULT_SIGNALS.filter(n=>doc.signals.some(s=>s.name===n)))
   const controls=useSceneControls()
@@ -70,7 +71,7 @@ export function MotionPlayer({doc}:{doc:MotionDoc}){
     </div>
     <div className="motion-grid">
       <Scene doc={doc} frame={i} {...controls.view}/>
-      <section className="motion-status"><h2>t = {fmtT(clock.t,t0)} <small>帧 {i+1}/{times.length}</small></h2>
+      <section className="motion-status"><h2>t = {fmtT(clock.t,origin)} <small>帧 {i+1}/{times.length}</small></h2>
         <p>{doc.robot.legs.length>0&&<>模式 {modeName} · </>}姿态 <b className={doc.frames.attitude[i]==='measured'?undefined:'bad'}>{doc.capture.synthetic&&doc.frames.attitude[i]==='measured'?'合成有效':STATUS[doc.frames.attitude[i]]??doc.frames.attitude[i]}</b></p>
         {validity.length>0&&<p data-state={validity[0]} className="geometry-quality">
           位姿映射 {validity.length-unknown}/{validity.length} 有效{unknown>0&&' · '+(STATUS[validity.find(x=>x!=='measured')!]??'未知')}
@@ -85,12 +86,12 @@ export function MotionPlayer({doc}:{doc:MotionDoc}){
       <button onClick={()=>setClock(c=>step(c,times,1))} aria-label="下一帧">帧 ▶</button>
       <label>倍速<select value={clock.speed} onChange={e=>setClock(c=>({...c,speed:Number(e.target.value)}))}>{SPEEDS.map(s=><option key={s} value={s}>{s}×</option>)}</select></label>
       <input aria-label="时间定位" type="range" min={t0} max={t1} step={1000} value={clock.t} onChange={e=>seek(Number(e.target.value))}/>
-      <span>{fmtT(clock.t,t0)} / {fmtT(t1,t0)}</span>
+      <span>{fmtT(clock.t,origin)} / {fmtT(t1,origin)}</span>
     </div>
     <section><div className="toolbar"><label>曲线信号<select multiple size={6} value={names} onChange={e=>setNames([...e.target.selectedOptions].map(o=>o.value).slice(0,8))}>
       {groups.map(g=><optgroup key={g} label={g}>{doc.signals.filter(s=>s.group===g).map(s=><option key={s.name} value={s.name}>{s.name} · {s.kind}</option>)}</optgroup>)}</select></label>
       <p>实线显示反馈与推导量，虚线显示命令和虚拟量。点击曲线可定位时间。最多 8 条。</p></div>
-      <Curves doc={doc} names={names} t={clock.t} t0={t0} seek={seek}/></section>
+      <Curves doc={doc} names={names} t={clock.t} t0={origin} seek={seek}/></section>
   </>
 }
 

@@ -120,7 +120,7 @@ export function Workbench(){
         </div><div className="drawer-content">{dock==='terminal'?<Terminals/>:<TaskLog/>}</div></div>}
       </div>
     </div>
-    <footer className="v2-status"><span>ROSys 2.1 · {status.value?.backend??'—'} · {source}</span>
+    <footer className="v2-status"><span>ROSys 2.3 · {status.value?.backend??'—'} · {source}</span>
       <button onClick={()=>{setDock(dock?'':'terminal');setFull(false)}}>{dock?'隐藏终端 / 日志':'终端 / 日志'}</button></footer>
   </div>
 }

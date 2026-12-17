@@ -21,14 +21,14 @@ def sha(body):
     return hashlib.sha256(body).hexdigest()
 
 
-def revisions(base,sources):
-    before={name[len(BASE_PREFIX):] for name in base.namelist() if name.startswith(BASE_PREFIX) and name.split("/")[1] not in
-            {"evidence","vendor","snapshots","SHA256SUMS"} and not name.endswith("/")}
+def revisions(base,sources,base_prefix=BASE_PREFIX):
+    before={name[len(base_prefix):] for name in base.namelist() if name.startswith(base_prefix) and name[len(base_prefix):].split("/")[0] not in
+            {"evidence","vendor","snapshots","SHA256SUMS","demo-data"} and not name.endswith("/")}
     after={name for name in sources if not name.startswith("snapshots/")}
     inventory=[]
     patch=[]
     for name in sorted(before|after):
-        old=base.read(BASE_PREFIX+name) if name in before else b""
+        old=base.read(base_prefix+name) if name in before else b""
         new=sources[name].read_bytes() if name in after else b""
         if old==new and ((name in before)==(name in after)):
             continue

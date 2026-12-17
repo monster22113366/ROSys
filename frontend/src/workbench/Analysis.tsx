@@ -99,35 +99,30 @@ export function Motion({tab,initial}:{tab:string;initial?:string}){
     </WorkspaceScope>}</>
 }
 
-type Mapping={source_group:string;roll:string;pitch:string;unit?:string;valid?:string;target?:Omit<Mapping,'target'|'curves'>;
-  curves?:{source_group:string;field:string;name:string;unit:string;valid?:string}[]}
+type LiveSignal={group:string;name:string;kind:string;unit:string}
 function LiveMotion({alternate}:{alternate:boolean}){
-  const {feed,status}=useCaptureFeed()
+  const {status}=useCaptureFeed()
   const id=String(status?.capture?.name??'')
   const running=Boolean(status?.capture?.running)
   const current=useLive(running,true,alternate,id)
-  const scene=useGet<Pick<MotionDoc,'robot'|'scene'>&{mapping:Mapping|null}>('/motion/scene?alternate='+alternate)
+  const scene=useGet<Pick<MotionDoc,'robot'|'scene'>&{curves:LiveSignal[]}>('/motion/scene?alternate='+alternate)
   const controls=useSceneControls()
   const template=useMemo(()=>scene.value?({...scene.value,frames:{poses:[]}} as unknown as MotionDoc):undefined,[scene.value])
-  const mappings=scene.value?.mapping??{source_group:'imu',roll:'roll',pitch:'pitch',valid:'ok'}
-  type LiveSignal={key:string;group:string;unit:string;target?:boolean;factor?:number;name?:string}
-  const options:LiveSignal[]=[...(['roll','pitch'] as const).map(axis=>({key:mappings.source_group+'/'+mappings[axis],group:mappings.source_group,unit:'rad',factor:mappings.unit==='deg'?Math.PI/180:1}))]
-  if(mappings.target){const target=mappings.target
-    options.push(...(['roll','pitch'] as const).map(axis=>({key:target.source_group+'/'+target[axis],group:target.source_group,unit:'rad',target:true,factor:target.unit==='deg'?Math.PI/180:1})))}
-  options.push(...(mappings.curves??[]).map(s=>({key:s.source_group+'/'+s.field,group:s.source_group,unit:s.unit,name:s.name})))
+  const options=(scene.value?.curves??[]).map(s=>({...s,key:s.group+'/'+s.name,target:s.kind==='commanded'}))
   const [signals,choose]=useWorkspaceState<string[]>('live motion curves',[])
-  const preview:Curve[]=options.filter(s=>!signals.length||signals.includes(s.key)).map(s=>({...s,name:s.name??s.key+(s.target?' · 目标':' · 实际'),style:s.target?'dashed':'solid',
-    color:s.target?'#9ece6a':undefined,data:(feed.data.current.get(s.key)??[]).slice(-1200).map(([t,v])=>[(t-feed.times.current.start)/1e6,v==null?null:v*(s.factor??1)])}))
+  const origin=current.motionOrigin
+  const preview:Curve[]=origin==null?[]:options.filter(s=>!signals.length||signals.includes(s.key)).map(s=>({...s,name:s.key+(s.kind==='measured'?' · 有效反馈':s.target?' · 目标':''),
+    style:s.target?'dashed':'solid',color:s.target?'#9ece6a':undefined,data:(current.motionData[s.key]??[]).map(([t,v])=>[(t-origin)/1e6,v])}))
   const [held,hold]=useWorkspaceState<number|null>('live cursor/'+id,null)
   const pose=held==null?current.pose:current.poses.reduce((best,row)=>Math.abs(Number(row.t)-held)<Math.abs(Number(best?.t??Infinity)-held)?row:best,current.pose)
   return <><Err error={scene.error}/><p className="banner">实时重建 · {running?current.state:'采集已停止 · 保留最后有效画面'} · {String(status?.capture?.source??current.source??'来源待定')}
-    {pose&&' · '+fmt(Number(pose.t),0)+' µs · '+(pose.attitude==='measured'?'输入有效':String(pose.attitude))}</p>
+    {pose&&' · '+fmt(Number(pose.t),0)+' µs · '+(running&&held==null&&current.motionMissing?'输入缺测 · 保留最近画面':pose.attitude==='measured'?'输入有效':String(pose.attitude))}</p>
     {template&&pose?<div className="motion-grid"><Scene doc={template} frame={0} liveFrame={pose}
       liveFrames={held==null?current.poses:current.poses.filter(p=>Number(p.t)<=Number(pose.t))} {...controls.view}/>
       <section className="motion-status"><p>{template.robot.disclaimer}</p><SceneSettings doc={template} controls={controls}/></section></div>:<p className="empty">等待有效姿态帧。可在实时遥测启动采集。</p>}
     <div className="toolbar"><label>关联信号<select multiple value={signals.length?signals:options.map(s=>s.key)} onChange={e=>choose([...e.target.selectedOptions].map(o=>o.value))}>
       {[...new Set(options.map(s=>s.key))].map(key=><option key={key}>{key}</option>)}</select></label>
       <button disabled={held===null} onClick={()=>hold(null)}>恢复跟随</button></div>
-    <MotionCurves curves={preview} cursor={pose?(Number(pose.t)-feed.times.current.start)/1e6:undefined}
-      seek={s=>hold(s*1e6+feed.times.current.start)}/></>
+    <MotionCurves curves={preview} cursor={pose&&origin!=null?(Number(pose.t)-origin)/1e6:undefined}
+      seek={s=>{if(origin!=null)hold(s*1e6+origin)}}/></>
 }
